@@ -77,5 +77,11 @@ The config file is `%APPDATA%\Dial\config.json`. Saving it applies the change im
 hides F13–F24 from other apps. With `swallow: false`, Dial uses raw input filtered to the pad, and the keys also
 reach the focused app.
 
+## Icons and fonts
+The tray icon is a ring with a tick (the knob marker), drawn at runtime in the taskbar's theme colour (white on dark,
+near-black on light). `src/dial.ico` and the settings page favicon are the same glyph on a dark disc; regenerate the
+`.ico` with `python tools/make-icons.py`. The settings page uses [Fira Code](https://github.com/tonsky/FiraCode)
+(SIL OFL 1.1, license in `src/web/fonts/OFL.txt`), embedded in the exe.
+
 ## License
 MIT

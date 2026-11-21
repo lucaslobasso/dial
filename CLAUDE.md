@@ -12,6 +12,14 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
   `Send.cs` (SendInput, ShellExecuteEx), `Osd.cs` (flyout, GDI+), `Pad.cs` (VIA raw HID), `Server.cs` + `web/index.html`
   (TcpListener on 127.0.0.1, Host + X-Dial guards, SSE).
 
+## Icons / fonts
+- `TrayIcon.cs` draws the tray glyph (ring + tick) with GDI+ at SM_CXSMICON for the primary monitor's DPI, white or
+  #1A1A1A by `SystemUsesLightTheme`; Program.cs redraws (NIM_MODIFY) on WM_SETTINGCHANGE "ImmersiveColorSet",
+  WM_DPICHANGED, WM_DISPLAYCHANGE. `Dial.exe --render-tray-preview <dir>` dumps the PNGs. Keep the stroke table in sync
+  with `tools/make-icons.py`, which generates `src/dial.ico` (badge). The favicon is an inline SVG in `index.html`.
+- Settings page font: Fira Code 400/500/600 woff2 embedded and served at `/fonts/*` (whitelisted). Literal text
+  (inputs, kbd, `.mono`, `.kid`, `.no-liga`) turns ligatures off.
+
 ## Build / test
 - `dotnet publish src/Dial.csproj -c Release -o out`; `.\install.ps1` installs + Run key + Start menu shortcut.
 - `DIAL_DIR=<folder>` isolates config/log (own mutex, may run next to the installed copy; set another `port`).
