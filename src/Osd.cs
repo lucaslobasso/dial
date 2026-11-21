@@ -1,8 +1,8 @@
 // Osd: a small Windows 11-style flyout (glyph + text + optional progress bar) at the bottom centre of the cursor's
 // monitor. Neutral monochrome (violet accent on the volume bar only), Fira Code text, follows the system app theme.
 // Rendered into a premultiplied 32-bit DIB and shown with UpdateLayeredWindow (per-pixel alpha = anti-aliased rounded
-// panel at ~88% opacity with opaque content, constant alpha = fade). No blur on purpose (no DWM backdrop). All calls on the UI thread.
-// Never takes focus, never blocks clicks.
+// panel at ~88% opacity with opaque content, constant alpha = fade). No blur on purpose (no DWM backdrop). All calls on
+// the UI thread. Never takes focus, never blocks clicks.
 using System.Runtime.InteropServices;
 
 namespace Dial;
