@@ -91,14 +91,16 @@ static class Settings
     static DateTime stamp;
 
     /// <summary>After `Dial.exe --pad apply` the 8 matrix positions send F13-F20. The defaults reproduce the old chain
-    /// (VIA macros -> PowerToys DisplaySwitch / display64 rotate -> SoundSwitch). Old layer 1 (hold F17) = F17 chords.</summary>
+    /// (VIA macros -> PowerToys DisplaySwitch / display64 rotate -> SoundSwitch). Old layer 1 (hold the knob = F17) =
+    /// F17 chords.</summary>
     public static Config Defaults()
     {
         var c = new Config();
         c.Names = new()
         {
-            ["F13"] = "Key 1", ["F14"] = "Key 2", ["F15"] = "Key 3", ["F16"] = "Knob press",
-            ["F17"] = "Key 4 (Fn)", ["F18"] = "Knob right", ["F19"] = "Knob left", ["F20"] = "Extra",
+            // physical layout (confirmed by pressing): knob on top, keys 1-4 left to right below it
+            ["F16"] = "Key 1", ["F15"] = "Key 2", ["F14"] = "Key 3", ["F13"] = "Key 4", ["F17"] = "Knob press",
+            ["F18"] = "Knob right", ["F19"] = "Knob left", ["F20"] = "Extra",
         };
         List<string> outputs = ["WH-1000XM3", "Jaybird Vista", "Odyssey G40B", "Front Speaker", "Ultrawide", "Speakers (M-Audio M-Track)", "FIIO BTR11", "In-Ears"];
         List<string> mics = ["Headset (WH-1000XM3)", "Headset (Jaybird Vista)", "Microphone (Logitech", "Webcam (Logitech", "Microphone (M-Audio M-Track)", "NVIDIA Broadcast"];

@@ -42,18 +42,21 @@ anything. To undo it, run `Dial.exe --pad restore <that file>`. `Dial.exe --pad 
 ## Keys
 | Pad | Sends | Default |
 |---|---|---|
-| Key 1 | F13 | Screen 1 only |
-| Key 2 | F14 | Extend |
-| Key 3 | F15 | Rotate screen 1 (hold: screen 2) |
-| Key 4 (Fn) | F17 | Modifier, see below |
-| Knob press | F16 | Play/pause (hold: mic mute) |
-| Knob right / left | F18 / F19 | Volume ±2 (pressed: app in front ±4) |
-| Extra | F20 | Screen 2 only |
-| Fn + Key 1 / 2 / 3 | | Screen 2 only / next mic / next output |
-| Fn + knob | | Next / previous track, press = mute |
+The knob sits on top and the four keys are in a row below it, numbered left to right.
 
-The pad's positions were inferred from the old keymap. If a drawn key is not the one you pressed, use **Identify a
-key** on the settings page.
+| Pad | Sends | Default |
+|---|---|---|
+| Key 1 | F16 | Play/pause (hold: mic mute) |
+| Key 2 | F15 | Rotate screen 1 (hold: screen 2) |
+| Key 3 | F14 | Extend |
+| Key 4 | F13 | Screen 1 only |
+| Knob press | F17 | Modifier while held, see below |
+| Knob right / left | F18 / F19 | Volume ±2 |
+| Hold knob + Key 1 / 2 / 3 / 4 | | Mute / next output / next mic / screen 2 only |
+| Hold knob + turn | | Next / previous track |
+| Hold Key 1 + turn | | Volume of the app in front ±4 |
+
+If a drawn key is not the one you pressed, use **Identify a key** on the settings page.
 
 ## Config
 The config file is `%APPDATA%\Dial\config.json`. Saving it applies the change immediately, and the settings page writes the same file. `swallow: true` (the default)
