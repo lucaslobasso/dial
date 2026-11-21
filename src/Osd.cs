@@ -349,6 +349,8 @@ static unsafe class Osd
     /// <summary>Segoe icon code point for the text (generic glyph when nothing matches).</summary>
     static char GlyphFor(string t)
     {
+        if (Has(t, "Keys locked")) return '';   // Lock
+        if (Has(t, "Keys unlocked")) return ''; // Unlock
         if (Has(t, "Mic")) return Has2(t, "mute") || Has2(t, "off") ? '' : '';
         if (Has(t, "Muted")) return '';
         if (Has(t, "Volume") || Has(t, "Output")) return '';

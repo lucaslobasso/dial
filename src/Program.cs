@@ -1,6 +1,7 @@
 // Dial: a Windows companion for the DOIO 4-key + knob pad. The pad sends F13-F20 (`Dial.exe --pad apply`), Dial turns
 // them into actions. One UI thread, event-driven: it sleeps in MsgWaitForMultipleObjectsEx until a key arrives, the
 // config folder changes, or the tray is clicked. Actions run on Engine's worker thread.
+// `Dial.exe --lock on|off|toggle|status` asks the running copy (same DIAL_DIR, so same port) to lock keys (Game mode).
 using System.Runtime.InteropServices;
 using static Dial.Native;
 
@@ -9,8 +10,8 @@ namespace Dial;
 static unsafe class Program
 {
     const nuint T_DEBOUNCE = 1, T_TRIM = 2, T_WATCHDOG = 3;
-    const uint WM_TRAY = WM_APP + 1;
-    const nuint CMD_SETTINGS = 1, CMD_PAUSE = 2, CMD_CONFIG = 3, CMD_LOG = 4, CMD_EXIT = 9;
+    const uint WM_TRAY = WM_APP + 1, WM_LOCK = WM_APP + 3;
+    const nuint CMD_SETTINGS = 1, CMD_PAUSE = 2, CMD_CONFIG = 3, CMD_LOG = 4, CMD_UNLOCK = 5, CMD_EXIT = 9;
     const string WindowClass = "DialHost";
 
     public static nint Hwnd;
@@ -20,6 +21,7 @@ static unsafe class Program
     static int Main(string[] args)
     {
         if (args is ["--pad", ..]) return Pad.Cli(args[1..]);
+        if (args is ["--lock", ..]) return LockCli(args.Length == 2 ? args[1] : "");
         if (args is ["--version"]) { AttachConsole(0xFFFFFFFF); Console.WriteLine(typeof(Program).Assembly.GetName().Version?.ToString(3)); return 0; }
         bool openSettings = args is ["--settings"];
 
@@ -91,6 +93,7 @@ static unsafe class Program
             switch (msg)
             {
                 case WM_INPUT: Input.OnRawInput(l); break;
+                case WM_LOCK: return ApplyLock((int)w & 0xF, quiet: ((int)w & 0x10) != 0) ? 1 : 0;
                 case Engine.WM_FEEDBACK: Engine.OnFeedback(); ScheduleTrim(); return 0;
                 case WM_TIMER: OnTimer((nuint)w); return 0;
                 case WM_TRAY:
@@ -101,7 +104,7 @@ static unsafe class Program
                     else if (ev == WM_CONTEXTMENU) ShowMenu();
                     return 0;
                 case WM_POWERBROADCAST:
-                    if ((uint)w == PBT_APMRESUMEAUTOMATIC) { Engine.Reset(); Input.Start(Hwnd); }
+                    if ((uint)w == PBT_APMRESUMEAUTOMATIC) { Engine.Reset(); Input.ResetKeys(); Input.Start(Hwnd); }
                     break;
                 case WM_DESTROY: PostQuitMessage(0); return 0;
                 default:
@@ -157,7 +160,7 @@ static unsafe class Program
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         nid.uCallbackMessage = WM_TRAY;
         nid.hIcon = icon;
-        Copy(Engine.Paused ? "Dial (paused)" : "Dial", nid.szTip, 128);
+        Copy(Tip(), nid.szTip, 128);
         Shell_NotifyIconW(NIM_DELETE, &nid);
         if (Shell_NotifyIconW(NIM_ADD, &nid) == 0) { Log.Write("tray: could not add the icon"); return; }
         nid.uVersion = 4;
@@ -168,15 +171,18 @@ static unsafe class Program
     {
         var nid = TrayData();
         nid.uFlags = NIF_TIP | NIF_SHOWTIP;
-        Copy(Engine.Paused ? "Dial (paused)" : "Dial", nid.szTip, 128);
+        Copy(Tip(), nid.szTip, 128);
         Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
+
+    static string Tip() => "Dial" + (Engine.Paused && Input.Locked ? " (paused, keys locked)" : Engine.Paused ? " (paused)" : Input.Locked ? " (keys locked)" : "");
 
     static void ShowMenu()
     {
         var m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, CMD_SETTINGS, "Settings…");
         AppendMenuW(m, MF_STRING | (Engine.Paused ? MF_CHECKED : 0), CMD_PAUSE, "Pause");
+        if (Input.Locked) AppendMenuW(m, MF_STRING, CMD_UNLOCK, "Unlock keys"); // escape hatch for `--lock on`
         AppendMenuW(m, MF_SEPARATOR, 0, null);
         AppendMenuW(m, MF_STRING, CMD_CONFIG, "Open config file");
         AppendMenuW(m, MF_STRING, CMD_LOG, "Open log");
@@ -190,6 +196,7 @@ static unsafe class Program
         {
             case CMD_SETTINGS: OpenSettings(); break;
             case CMD_PAUSE: Engine.Paused = !Engine.Paused; Engine.Reset(); UpdateTip(); break;
+            case CMD_UNLOCK: ApplyLock(0); break;
             case CMD_CONFIG: ShellExecuteW(0, null, "notepad.exe", $"\"{Paths.ConfigFile}\"", null, 1); break;
             case CMD_LOG: ShellExecuteW(0, null, "notepad.exe", $"\"{Paths.LogFile}\"", null, 1); break;
             case CMD_EXIT: DestroyWindow(Hwnd); break;
@@ -206,8 +213,68 @@ static unsafe class Program
         ShellExecuteW(0, null, Server.Url, null, null, 1);
     }
 
+    // ---- key lock ----
+
+    /// <summary>UI thread. 0 off, 1 on, 2 toggle, 3 status. Returns the lock state afterwards.</summary>
+    static bool ApplyLock(int mode, bool quiet = false)
+    {
+        bool on = mode switch { 0 => false, 1 => true, 2 => !Input.Locked, _ => Input.Locked };
+        if (Input.SetLock(on))
+        {
+            if (Settings.Current.Osd && !quiet) Osd.Show(on ? "Keys locked" : "Keys unlocked");
+            UpdateTip();
+            Server.Publish($$"""{"t":"lock","locked":{{(on ? "true" : "false")}}}""");
+        }
+        return Input.Locked;
+    }
+
+    /// <summary>Any thread (HTTP server, action worker): runs ApplyLock on the UI thread. Null when it did not answer.
+    /// Quiet = no OSD (the "lock" action shows its own feedback).</summary>
+    public static bool? RequestLock(int mode, bool quiet = false)
+    {
+        if (SendMessageTimeoutW(Hwnd, WM_LOCK, mode | (quiet ? 0x10 : 0), 0, 0x2 /* SMTO_ABORTIFHUNG */, 3000, out var r) == 0) return null;
+        return r != 0;
+    }
+
+    /// <summary>`--lock on|off|toggle|status`: forwards to the running copy over its local HTTP server (the port in this
+    /// DIAL_DIR's config). Exit 0 when it answered (prints "locked" / "unlocked"), 1 otherwise.</summary>
+    static int LockCli(string mode)
+    {
+        AttachConsole(0xFFFFFFFF);
+        mode = mode.ToLowerInvariant();
+        if (mode is not ("on" or "off" or "toggle" or "status"))
+        {
+            Console.Error.WriteLine("usage: Dial.exe --lock on|off|toggle|status");
+            return 1;
+        }
+        int port = Settings.ReadPort();
+        try
+        {
+            using var c = new System.Net.Sockets.TcpClient();
+            if (!c.ConnectAsync("127.0.0.1", port).Wait(3000)) throw new TimeoutException("connect timed out");
+            c.ReceiveTimeout = c.SendTimeout = 5000;
+            var ns = c.GetStream();
+            string req = mode == "status"
+                ? $"GET /api/lock HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+                : $"POST /api/lock HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Dial: 1\r\nContent-Type: text/plain\r\nContent-Length: {mode.Length}\r\nConnection: close\r\n\r\n{mode}";
+            ns.Write(System.Text.Encoding.ASCII.GetBytes(req));
+            using var reader = new StreamReader(ns, System.Text.Encoding.UTF8);
+            string resp = reader.ReadToEnd();
+            if (!resp.StartsWith("HTTP/1.1 200")) { Console.Error.WriteLine("dial: " + resp.Split('\n')[0].Trim()); return 1; }
+            bool locked = resp.Contains("\"locked\":true");
+            Console.WriteLine(locked ? "locked" : "unlocked");
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"dial: no running instance on port {port} ({(e is AggregateException a ? a.InnerException?.Message : e.Message)})");
+            return 1;
+        }
+    }
+
     static void Shutdown()
     {
+        Input.ResetKeys(); // never leave the injected Alt of a Ctrl+Esc switch held
         Input.Stop();
         Server.Stop();
         var nid = TrayData();
