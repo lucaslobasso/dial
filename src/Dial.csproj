@@ -32,5 +32,7 @@
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
     <EmbeddedResource Include="web\index.html" LogicalName="index.html" />
+    <!-- OSD font, loaded privately with AddFontMemResourceEx (OFL, see fonts\OFL.txt) -->
+    <EmbeddedResource Include="fonts\FiraCode-*.ttf" LogicalName="%(Filename).ttf" />
   </ItemGroup>
 </Project>

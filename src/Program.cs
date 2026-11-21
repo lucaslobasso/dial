@@ -37,6 +37,7 @@ static unsafe class Program
 
         Settings.Load();
         CreateHost();
+        ApplyMenuTheme(Hwnd);
         Engine.Start(Hwnd);
         Input.Start(Hwnd);
         Server.Start(Settings.Current.Port);
@@ -107,6 +108,9 @@ static unsafe class Program
                     if ((uint)w == PBT_APMRESUMEAUTOMATIC) { Engine.Reset(); Input.ResetKeys(); Input.Start(Hwnd); }
                     break;
                 case WM_DESTROY: PostQuitMessage(0); return 0;
+                case WM_SETTINGCHANGE:
+                    if (l != 0 && new string((char*)l) == "ImmersiveColorSet") ApplyMenuTheme(Hwnd); // light/dark switch
+                    break;
                 default:
                     if (msg == wmTaskbarCreated && msg != 0) AddTray(); // Explorer restarted
                     else if (msg == wmOpenSettings && msg != 0) OpenSettings();
@@ -277,6 +281,7 @@ static unsafe class Program
         Input.ResetKeys(); // never leave the injected Alt of a Ctrl+Esc switch held
         Input.Stop();
         Server.Stop();
+        Osd.Shutdown();
         var nid = TrayData();
         Shell_NotifyIconW(NIM_DELETE, &nid);
         if (watch != 0) FindCloseChangeNotification(watch);

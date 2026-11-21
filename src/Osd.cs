@@ -1,6 +1,7 @@
-// Osd: a small Windows 11-style pill flyout (glyph + text + optional progress bar) at the bottom centre of the cursor's
+// Osd: a small Windows 11-style flyout (glyph + text + optional progress bar) at the bottom centre of the cursor's
 // monitor. Neutral monochrome, follows the system app theme. Rendered into a premultiplied 32-bit DIB and shown with
-// UpdateLayeredWindow (per-pixel alpha = anti-aliased pill, constant alpha = fade). All calls on the UI thread.
+// UpdateLayeredWindow (per-pixel alpha = anti-aliased rounded panel at ~88% opacity with opaque content, constant
+// alpha = fade). No blur on purpose (no DWM backdrop). All calls on the UI thread.
 // Never takes focus, never blocks clicks.
 using System.Runtime.InteropServices;
 
@@ -9,6 +10,8 @@ namespace Dial;
 static unsafe class Osd
 {
     const int HideMs = 1400, FadeInMs = 120, FadeOutMs = 180, FadeTickMs = 15;
+    // Panel: Win11 corner radius (px at 96 dpi) and background opacity (~88%; content stays opaque).
+    const int Radius = 8, PanelAlpha = 224;
     const nuint HideTimerId = 1, FadeTimerId = 2;
     const string ClassName = "DialOsd";
 
@@ -77,6 +80,8 @@ static unsafe class Osd
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern int SetBkMode(nint dc, int mode);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern uint SetTextColor(nint dc, uint color);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern int GdiFlush();
+    [DllImport("gdi32.dll", ExactSpelling = true)] static extern nint AddFontMemResourceEx(void* data, uint len, nint reserved, uint* count);
+    [DllImport("gdi32.dll", ExactSpelling = true)] static extern int RemoveFontMemResourceEx(nint h);
     [DllImport("shcore.dll", ExactSpelling = true)] static extern int GetDpiForMonitor(nint mon, int type, uint* dx, uint* dy);
     [DllImport("advapi32.dll", ExactSpelling = true)] static extern int RegGetValueW(nint key, char* sub, char* value, uint flags, uint* type, void* data, uint* size);
     // GDI+ flat API: anti-aliased rounded shapes.
@@ -94,7 +99,7 @@ static unsafe class Osd
 
     // ---- State -------------------------------------------------------------------------------------------------
 
-    struct Theme { public uint Bg, Border, Fg, Dim, Track, Fill; }
+    struct Theme { public uint Bg, Border, Fg, Dim, Track, Fill; public int BorderAlpha; }
     struct Metrics { public int W, H, NumW, TextW, Pad, GlyphBox, Gap; public uint Dpi; }
 
     // Window state: 0 hidden, 1 shown/fading in, 2 fading out.
@@ -294,14 +299,61 @@ static unsafe class Osd
 
     static int Px(int v96, uint dpi) => (int)Math.Round(v96 * dpi / 96.0);
 
+    // Text font: Fira Code (the settings page font), embedded and loaded privately; an installed Fira Code also
+    // matches; else Segoe UI Variable as before. GDI groups families by the legacy name, so the face is "Fira Code
+    // Medium" (asking "Fira Code" at weight 500 snaps to Regular/Bold). DrawText applies no ligatures.
+    const string FiraRes = "FiraCode-500.ttf", FiraFace = "Fira Code Medium";
+    const int FiraWeight = 500;
+    static nint _fontMem;
+    static bool _fontTried;
+
     static nint FontFor(uint dpi)
     {
         if (Fonts.TryGetValue(dpi, out var f)) return f;
-        int h = -(int)Math.Round(10.5 * dpi / 72.0);
-        f = MakeFont(h, "Segoe UI Variable Text", 600);
-        if (!FaceIs(f, "Segoe UI Variable Text")) { DeleteObject(f); f = MakeFont(h, "Segoe UI", 600); }
+        LoadFont();
+        // grayscale anti-aliasing (not ClearType): the text is drawn over a translucent panel with its own alpha
+        f = MakeFont(-(int)Math.Round(FiraPt * dpi / 72.0), FiraFace, FiraWeight, 4);
+        if (!FaceIs(f, FiraFace))
+        {
+            DeleteObject(f);
+            int h = -(int)Math.Round(10.5 * dpi / 72.0);
+            f = MakeFont(h, "Segoe UI Variable Text", 600, 4);
+            if (!FaceIs(f, "Segoe UI Variable Text")) { DeleteObject(f); f = MakeFont(h, "Segoe UI", 600, 4); }
+        }
         Fonts[dpi] = f;
         return f;
+    }
+
+    const double FiraPt = 10;
+
+    /// <summary>Registers the embedded Fira Code for this process only (no install). Failure = fallback fonts.</summary>
+    static void LoadFont()
+    {
+        if (_fontTried) return;
+        _fontTried = true;
+        try
+        {
+            using var s = typeof(Osd).Assembly.GetManifestResourceStream(FiraRes);
+            if (s is null) { Log.Write("Osd: font resource missing"); return; }
+            var data = new byte[s.Length];
+            s.ReadExactly(data);
+            uint n;
+            fixed (byte* p = data) _fontMem = AddFontMemResourceEx(p, (uint)data.Length, 0, &n);
+            if (_fontMem == 0) Log.Write("Osd: AddFontMemResourceEx failed");
+        }
+        catch (Exception e) { Log.Write("Osd.LoadFont: " + e.Message); }
+    }
+
+    /// <summary>On exit: drops the cached fonts and the private Fira Code registration.</summary>
+    public static void Shutdown()
+    {
+        try
+        {
+            foreach (var f in Fonts.Values) DeleteObject(f);
+            Fonts.Clear();
+            if (_fontMem != 0) { RemoveFontMemResourceEx(_fontMem); _fontMem = 0; }
+        }
+        catch { }
     }
 
     /// <summary>Icon font at 16 px (scaled), or 0 when neither Segoe Fluent Icons nor Segoe MDL2 Assets is installed.</summary>
@@ -377,7 +429,7 @@ static unsafe class Osd
     }
 
     /// <summary>
-    /// Renders the flyout into a new top-down 32-bit DIB (premultiplied alpha: the anti-aliased pill is the alpha mask).
+    /// Renders the flyout into a new top-down 32-bit DIB (premultiplied alpha: translucent rounded panel, opaque content).
     /// The caller owns dc/bmp/old and releases them.
     /// </summary>
     static bool Render(in Metrics m, string text, int pct, in Theme t, nint* pdc, nint* pbmp, nint* pold, out byte* bits)
@@ -395,30 +447,69 @@ static unsafe class Osd
         *pdc = dc; *pbmp = bmp; *pold = old;
         bits = (byte*)pv;
         var px = bits;
-        float r = H / 2f;
+        int n = W * H, bw = Math.Max(1, Px(1, dpi));
+        float r = Px(Radius, dpi);
 
-        // Pass 1: coverage mask (white pill on black), kept as the alpha channel.
+        // Pass 1: outer and inner (1 px inset) rounded-rect coverage; the ring between them carries the border.
+        Fill(dc, 0, 0, W, H, 0); FillRound(dc, 0, 0, W, H, r, 0xFFFFFF);
+        var outer = Coverage(px, n);
+        Fill(dc, 0, 0, W, H, 0); FillRound(dc, bw, bw, W - 2 * bw, H - 2 * bw, r - bw, 0xFFFFFF);
+        var inner = Coverage(px, n);
+        // Pass 2: content coverage (all elements white). Pass 3 (left in the DIB): content in its colours on black,
+        // which is already premultiplied by that same coverage (grayscale anti-aliasing in both passes).
+        var white = new Theme { Fg = 0xFFFFFF, Dim = 0xFFFFFF, Track = 0xFFFFFF, Fill = 0xFFFFFF };
+        Fill(dc, 0, 0, W, H, 0); Draw(dc, m, text, pct, white);
+        var content = Coverage(px, n);
         Fill(dc, 0, 0, W, H, 0);
-        FillRound(dc, 0, 0, W, H, r, 0xFFFFFF);
-        GdiFlush();
-        var cov = new byte[W * H];
-        for (int i = 0; i < cov.Length; i++) cov[i] = px[i * 4];
-
-        // Pass 2: border colour everywhere, background inset by 1 px, then content.
-        Fill(dc, 0, 0, W, H, t.Border);
-        int bw = Math.Max(1, Px(1, dpi));
-        FillRound(dc, bw, bw, W - 2 * bw, H - 2 * bw, r - bw, t.Bg);
         Draw(dc, m, text, pct, t);
         GdiFlush();
 
-        for (int i = 0; i < cov.Length; i++)
+        // Composite (premultiplied, 0..255 fixed point): translucent panel, border over it, opaque content on top.
+        int pa = Opacity(), ba = t.BorderAlpha;
+        int bgR = (int)(t.Bg & 0xFF), bgG = (int)((t.Bg >> 8) & 0xFF), bgB = (int)((t.Bg >> 16) & 0xFF);
+        int brR = (int)(t.Border & 0xFF), brG = (int)((t.Border >> 8) & 0xFF), brB = (int)((t.Border >> 16) & 0xFF);
+        for (int i = 0; i < n; i++)
         {
-            int a = cov[i], o = i * 4;
-            px[o] = (byte)((px[o] * a + 127) / 255);
-            px[o + 1] = (byte)((px[o + 1] * a + 127) / 255);
-            px[o + 2] = (byte)((px[o + 2] * a + 127) / 255);
-            px[o + 3] = (byte)a;
+            int o = i * 4;
+            int a = Mul(pa, outer[i]);                                  // panel alpha
+            int cb = Math.Max(0, Mul(pa, outer[i] - inner[i]));          // ring, scaled like the panel
+            int rb = Mul(bgB, a), rg = Mul(bgG, a), rr = Mul(bgR, a);
+            int k = Mul(ba, cb);                                         // border over panel
+            rb = Mul(brB, k) + Mul(rb, 255 - k); rg = Mul(brG, k) + Mul(rg, 255 - k); rr = Mul(brR, k) + Mul(rr, 255 - k);
+            a = k + Mul(a, 255 - k);
+            int c = content[i];                                          // opaque content over everything
+            rb = px[o] + Mul(rb, 255 - c); rg = px[o + 1] + Mul(rg, 255 - c); rr = px[o + 2] + Mul(rr, 255 - c);
+            a = c + Mul(a, 255 - c);
+            px[o] = (byte)Math.Min(rb, a); px[o + 1] = (byte)Math.Min(rg, a); px[o + 2] = (byte)Math.Min(rr, a); px[o + 3] = (byte)a;
         }
+        return true;
+    }
+
+    static int Mul(int a, int b) => (a * b + 127) / 255;
+
+    /// <summary>Coverage (max channel) per pixel of white shapes drawn on black into the DIB.</summary>
+    static byte[] Coverage(byte* px, int n)
+    {
+        GdiFlush();
+        var cov = new byte[n];
+        for (int i = 0; i < n; i++) { byte* p = px + i * 4; cov[i] = Math.Max(p[0], Math.Max(p[1], p[2])); }
+        return cov;
+    }
+
+    /// <summary>Panel opacity: translucent unless Windows transparency effects are off (then opaque).</summary>
+    static int Opacity() => TransparencyEnabled() ? PanelAlpha : 255;
+
+    static bool TransparencyEnabled()
+    {
+        try
+        {
+            uint val = 1, size = 4;
+            fixed (char* sub = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+            fixed (char* name = "EnableTransparency")
+                if (RegGetValueW(unchecked((nint)(int)0x80000001), sub, name, 0x10 /*RRF_RT_REG_DWORD*/, null, &val, &size) == 0)
+                    return val != 0;
+        }
+        catch { }
         return true;
     }
 
@@ -441,7 +532,7 @@ static unsafe class Osd
         uint dpi = m.Dpi;
         bool bar = pct >= 0;
         int pad = m.Pad;
-        // Row holding glyph + text + number. With a bar the row sits above it; without, it is centred in the pill.
+        // Row holding glyph + text + number. With a bar the row sits above it; without, it is centred in the panel.
         int rowTop = bar ? Px(9, dpi) : 0, rowH = bar ? Px(21, dpi) : m.H;
         int nudge = Px(0, dpi); // optical vertical correction for Segoe text
 
@@ -521,7 +612,7 @@ static unsafe class Osd
 
     static uint Rgb(int r, int g, int b) => (uint)(r | (g << 8) | (b << 16));
 
-    static bool AppsUseLightTheme()
+    internal static bool AppsUseLightTheme()
     {
         try
         {
@@ -535,10 +626,11 @@ static unsafe class Osd
         return false;
     }
 
-    // Translucent border/track colours are pre-blended over the background (the pill itself is opaque).
+    // Border = colour + alpha drawn over the panel (dark: white 10%, light: black 8%). Track is pre-blended over Bg
+    // and drawn opaque, like the rest of the content.
     static Theme ThemeFor(bool dark) => dark
-        ? new Theme { Bg = Rgb(0x1F, 0x1F, 0x1F), Border = Rgb(0x31, 0x31, 0x31), Fg = Rgb(0xF5, 0xF5, 0xF5), Dim = Rgb(0xA3, 0xA3, 0xA3), Track = Rgb(0x3A, 0x3A, 0x3A), Fill = Rgb(0xF5, 0xF5, 0xF5) }
-        : new Theme { Bg = Rgb(0xFA, 0xFA, 0xFA), Border = Rgb(0xE6, 0xE6, 0xE6), Fg = Rgb(0x17, 0x17, 0x17), Dim = Rgb(0x73, 0x73, 0x73), Track = Rgb(0xE1, 0xE1, 0xE1), Fill = Rgb(0x17, 0x17, 0x17) };
+        ? new Theme { Bg = Rgb(0x1F, 0x1F, 0x1F), Border = Rgb(0xFF, 0xFF, 0xFF), BorderAlpha = 26, Fg = Rgb(0xF5, 0xF5, 0xF5), Dim = Rgb(0xA3, 0xA3, 0xA3), Track = Rgb(0x3A, 0x3A, 0x3A), Fill = Rgb(0xA6, 0x8B, 0xFF) }
+        : new Theme { Bg = Rgb(0xFA, 0xFA, 0xFA), Border = Rgb(0x00, 0x00, 0x00), BorderAlpha = 20, Fg = Rgb(0x17, 0x17, 0x17), Dim = Rgb(0x73, 0x73, 0x73), Track = Rgb(0xE1, 0xE1, 0xE1), Fill = Rgb(0x6D, 0x4F, 0xE0) };
 
     // ---- Image encoders (BMP and a dependency-free PNG with stored deflate blocks) -----------------------------
 
