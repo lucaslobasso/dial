@@ -19,6 +19,11 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
   with `tools/make-icons.py`, which generates `src/dial.ico` (badge). The favicon is an inline SVG in `index.html`.
 - Settings page font: Fira Code 400/500/600 woff2 embedded and served at `/fonts/*` (whitelisted). Literal text
   (inputs, kbd, `.mono`, `.kid`, `.no-liga`) turns ligatures off.
+- OSD font: `web/fonts/FiraCode-500.ttf` (woff2 -> TTF via fontTools; one OFL.txt for all) is embedded and registered
+  privately with AddFontMemResourceEx on first use (removed on exit). GDI face = legacy name `Fira Code Medium`
+  (`Fira Code` + weight 500 snaps to 400/700); falls back to an installed one, then Segoe UI Variable. No ligatures.
+- Tray menu dark mode: uxtheme ordinals 135/133/136 (SetPreferredAppMode, AllowDarkModeForWindow, FlushMenuThemes),
+  re-applied on WM_SETTINGCHANGE `ImmersiveColorSet`.
 
 ## Build / test
 - `dotnet publish src/Dial.csproj -c Release -o out`; `.\install.ps1` installs + Run key + Start menu shortcut.
@@ -36,3 +41,11 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
   exit / resume inject Alt up. Injections carry `Send.Marker` so the hook lets them through.
 - Pad writes go through the raw keymap buffer (0x12/0x13) by position; row/col are unknown. Always back up first.
 - Defender ML flagged the fresh unsigned exe as Behavior:Win32/Persistence.A!ml right after install set the Run key.
+- OSD = layered window + UpdateLayeredWindow (premultiplied per-pixel alpha, constant alpha for the fade), which is
+  what keeps it click-through (WS_EX_LAYERED|WS_EX_TRANSPARENT) and never activated. A DWM system backdrop
+  (acrylic/Mica) can't apply to such a window; translucency is done in the bitmap instead (panel ~88% alpha, opaque
+  content drawn as coverage masks with grayscale AA, EnableTransparency=0 -> opaque). ClearType text needs an opaque
+  background, so don't switch the OSD font back to ClearType quality.
+- All DIAL_DIR copies share one mutex (`Local\Dial.Custom`): a second test copy just exits (and pokes the first
+  `DialHost` window to open settings). Default config uses the hook (`swallow`), which intercepts the real pad;
+  for OSD tests use `"swallow": false` + a bogus `vid`/`pid` and trigger via POST `/api/test`.

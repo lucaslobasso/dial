@@ -43,7 +43,7 @@ unsafe struct NOTIFYICONDATAW
 static unsafe class Native
 {
     public const uint WM_DESTROY = 0x2, WM_CLOSE = 0x10, WM_QUIT = 0x12, WM_TIMER = 0x113, WM_COMMAND = 0x111, WM_INPUT = 0xFF,
-        WM_LBUTTONUP = 0x202, WM_LBUTTONDBLCLK = 0x203, WM_RBUTTONUP = 0x205, WM_CONTEXTMENU = 0x7B, WM_POWERBROADCAST = 0x218, WM_APP = 0x8000;
+        WM_LBUTTONUP = 0x202, WM_LBUTTONDBLCLK = 0x203, WM_RBUTTONUP = 0x205, WM_CONTEXTMENU = 0x7B, WM_POWERBROADCAST = 0x218, WM_SETTINGCHANGE = 0x1A, WM_APP = 0x8000;
     public const int WH_KEYBOARD_LL = 13;
     public const uint LLKHF_INJECTED = 0x10, LLKHF_UP = 0x80;
     public const uint RIDEV_INPUTSINK = 0x100, RIDEV_REMOVE = 0x1, RID_INPUT = 0x10000003, RIM_TYPEKEYBOARD = 1, RIDI_DEVICENAME = 0x20000007;
@@ -116,6 +116,35 @@ static unsafe class Native
     [DllImport("shell32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     public static extern nint ShellExecuteW(nint h, string? verb, string file, string? args, string? dir, int show);
     [DllImport("ole32.dll", ExactSpelling = true)] public static extern int CoInitializeEx(nint reserved, uint flags);
+
+    // ---- dark context menus (undocumented uxtheme ordinals, Windows 10 1903+; every step is optional) ----
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)] static extern nint LoadLibraryW(string name);
+    [DllImport("kernel32.dll", ExactSpelling = true)] static extern nint GetProcAddress(nint module, nint ordinal);
+
+    static nint uxtheme;
+    static bool uxthemeTried;
+
+    static nint UxOrdinal(int ordinal)
+    {
+        if (!uxthemeTried) { uxthemeTried = true; uxtheme = LoadLibraryW("uxtheme.dll"); }
+        return uxtheme == 0 ? 0 : GetProcAddress(uxtheme, ordinal); // an ordinal is passed as the low word of the name
+    }
+
+    /// <summary>Makes the tray menu follow the system app theme: SetPreferredAppMode (135, ForceDark 2 / ForceLight 3),
+    /// AllowDarkModeForWindow (133) on the host window, FlushMenuThemes (136). Call at startup and on
+    /// WM_SETTINGCHANGE "ImmersiveColorSet".</summary>
+    public static void ApplyMenuTheme(nint hwnd)
+    {
+        try
+        {
+            bool dark = !Osd.AppsUseLightTheme();
+            if (UxOrdinal(135) is var setMode and not 0) ((delegate* unmanaged<int, int>)setMode)(dark ? 2 : 3);
+            if (hwnd != 0 && UxOrdinal(133) is var allow and not 0) ((delegate* unmanaged<nint, int, int>)allow)(hwnd, dark ? 1 : 0);
+            if (UxOrdinal(136) is var flush and not 0) ((delegate* unmanaged<void>)flush)();
+        }
+        catch (Exception e) { Log.Write("menu theme: " + e.Message); }
+    }
 
     public static void Copy(string s, char* dst, int cap)
     {

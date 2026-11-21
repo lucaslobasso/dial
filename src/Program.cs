@@ -38,6 +38,7 @@ static unsafe class Program
 
         Settings.Load();
         CreateHost();
+        ApplyMenuTheme(Hwnd);
         Engine.Start(Hwnd);
         Input.Start(Hwnd);
         Server.Start(Settings.Current.Port);
@@ -111,7 +112,7 @@ static unsafe class Program
                 case 0x7E /* WM_DISPLAYCHANGE */:
                 case 0x2E0 /* WM_DPICHANGED */: RefreshTrayIcon(); break;
                 case 0x1A /* WM_SETTINGCHANGE */:
-                    if (l != 0 && new string((char*)l) == "ImmersiveColorSet") RefreshTrayIcon(); // taskbar theme switched
+                    if (l != 0 && new string((char*)l) == "ImmersiveColorSet") { RefreshTrayIcon(); ApplyMenuTheme(Hwnd); } // theme switched
                     break;
                 default:
                     if (msg == wmTaskbarCreated && msg != 0) AddTray(); // Explorer restarted
@@ -307,6 +308,7 @@ static unsafe class Program
         Input.ResetKeys(); // never leave the injected Alt of a Ctrl+Esc switch held
         Input.Stop();
         Server.Stop();
+        Osd.Shutdown();
         var nid = TrayData();
         Shell_NotifyIconW(NIM_DELETE, &nid);
         TrayIcon.Destroy(trayIcon); trayIcon = 0;

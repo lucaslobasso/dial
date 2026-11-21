@@ -11,7 +11,7 @@
     <RootNamespace>Dial</RootNamespace>
     <AssemblyTitle>Dial</AssemblyTitle>
     <Product>Dial</Product>
-    <Version>0.3.1</Version>
+    <Version>0.3.2</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>dial.ico</ApplicationIcon>
 
@@ -35,5 +35,7 @@
     <EmbeddedResource Include="web\fonts\FiraCode-400.woff2" LogicalName="fonts/FiraCode-400.woff2" />
     <EmbeddedResource Include="web\fonts\FiraCode-500.woff2" LogicalName="fonts/FiraCode-500.woff2" />
     <EmbeddedResource Include="web\fonts\FiraCode-600.woff2" LogicalName="fonts/FiraCode-600.woff2" />
+    <!-- OSD text font (TTF for GDI), loaded privately with AddFontMemResourceEx; not served (no fonts/ prefix) -->
+    <EmbeddedResource Include="web\fonts\FiraCode-500.ttf" LogicalName="FiraCode-500.ttf" />
   </ItemGroup>
 </Project>
