@@ -175,7 +175,7 @@ static unsafe class Program
         Shell_NotifyIconW(NIM_SETVERSION, &nid);
     }
 
-    static string GlyphInfo() => $"{TrayIcon.SmallIconSize()}px, {(TrayIcon.TaskbarIsLight() ? "dark" : "white")}";
+    static string GlyphInfo() => $"{TrayIcon.SmallIconSize()}px badge{(TrayIcon.TaskbarIsLight() ? "" : " + rim")}";
 
     // (Re)draw the glyph for the current DPI + taskbar theme; the previous HICON is destroyed.
     static void SetTrayIcon()

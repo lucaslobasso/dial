@@ -3,3 +3,5 @@ bin/
 obj/
 out/
 *.user
+__pycache__/
+*.pyc
