@@ -39,12 +39,12 @@
   --danger: light-dark(#dc2626, #f87171);
   --danger-bg: light-dark(#fef2f2, #1a0f10);
   --danger-border: light-dark(#fecaca, #4a2224);
-  /* violet accent (dark #a68bff 7.35:1 on bg, light #6d4fe0 5.46:1 on white); icons and favicon stay monochrome */
+  /* accent: violet here (dark #a68bff 7.35:1 on bg, light #6d4fe0 5.46:1 on white) until /api/status or the SSE
+     "accent" event sets the configured one (system / violet / custom) inline; icons and favicon stay monochrome */
   --accent: light-dark(#6d4fe0, #a68bff);
-  --accent-rgb: 109, 79, 224;
   --on-accent: light-dark(#ffffff, #120a2b);
   --ring: var(--accent);
-  --ring-soft: rgba(var(--accent-rgb), .22);
+  --ring-soft: color-mix(in srgb, var(--accent) 22%, transparent);
   --shadow-c: light-dark(rgba(24,24,27,.14), rgba(0,0,0,.6));
   --scrim: light-dark(rgba(24,24,27,.16), rgba(0,0,0,.55));
   /* pad drawing */
@@ -59,8 +59,6 @@
   --mono: "Fira Code", ui-monospace, Consolas, monospace;
   --ease: cubic-bezier(.2,.7,.2,1);
 }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --accent-rgb: 166, 139, 255; } }
-:root[data-theme="dark"] { --accent-rgb: 166, 139, 255; }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 
@@ -318,6 +316,8 @@ kbd.kid, kbd.k { font: 500 11px/1 var(--mono); padding: 4px 6px; border: 1px sol
 .drawer .dh { display: flex; align-items: center; gap: 8px; padding: 0 12px 0 20px; height: 56px; border-bottom: 1px solid var(--border); flex: none; }
 .drawer .dh h2 { margin: 0; font-size: 15px; font-weight: 600; flex: 1; }
 .drawer .db { padding: 6px 20px 20px; overflow: auto; }
+.acc { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.acc input[type="color"] { width: 30px; height: 26px; padding: 2px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--field); cursor: pointer; }
 .drawer h4 { margin: 18px 0 2px; font-size: 11.5px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
 .row { display: flex; align-items: center; gap: 16px; padding: 13px 0; border-bottom: 1px solid var(--border); }
 .row:last-child { border-bottom: 0; }
@@ -805,6 +805,26 @@ function renderTabs() {
 
 function render() { renderTabs(); renderPad(); renderPanel(); touch(); }
 
+/* ---------- accent ---------- */
+let accent = null; // last { source, dark, light, onDark, onLight } from the app
+function applyAccent(a) {
+  if (!a || !a.dark || !a.light) return;
+  accent = a;
+  const st = document.documentElement.style;
+  st.setProperty("--accent", "light-dark(" + a.light + ", " + a.dark + ")");
+  st.setProperty("--on-accent", "light-dark(" + a.onLight + ", " + a.onDark + ")");
+}
+function accentCtl(rerender) {
+  const v = cfg.accent || "system", custom = v.startsWith("#");
+  const pick = h("input", { type: "color", "aria-label": "Custom accent colour", value: custom ? v : (accent ? accent.light : "#6d4fe0"),
+    oninput: e => { cfg.accent = e.target.value; touch(); } });
+  return h("div", { class: "acc" },
+    seg([["system", "Windows"], ["violet", "Violet"], ["custom", "Custom"]], custom ? "custom" : v, nv => {
+      cfg.accent = nv === "custom" ? pick.value : nv; touch(); rerender();
+    }, { label: "Accent colour" }),
+    custom ? pick : null);
+}
+
 /* ---------- settings drawer ---------- */
 function openSettings() {
   const host = $("#drawerHost"); host.textContent = "";
@@ -821,6 +841,7 @@ function openSettings() {
       h("h4", {}, "Behaviour"),
       row("On-screen display", "Show a toast on screen after each action", sw("osd")),
       row("Swallow pad keys", "Hide F13–F24 from other apps while Dial runs", sw("swallow")),
+      row("Accent colour", "Windows follows your accent colour", accentCtl(() => openSettings())),
       h("h4", {}, "Timing"),
       row("Hold time", "How long before a press counts as a hold", stepper(cfg.holdMs, v => { cfg.holdMs = v; touch(); }, { min: 100, max: 3000, step: 25, unit: "ms", label: "Hold time" })),
       row("Double-press window", "Max gap between two taps", stepper(cfg.doubleMs, v => { cfg.doubleMs = v; touch(); }, { min: 80, max: 1000, step: 10, unit: "ms", label: "Double-press window" })),
@@ -835,6 +856,7 @@ async function loadDevices() { try { devices = await api("GET", "/api/devices");
 function normalize(c) {
   c.names ||= {}; c.profiles ||= []; if (!c.profiles.length) c.profiles.push({ name: "Default", apps: [], keys: {} });
   for (const p of c.profiles) { p.apps ||= []; p.keys ||= {}; }
+  c.accent ||= "system";
   return c;
 }
 async function save() {
@@ -867,6 +889,7 @@ async function poll() {
   const pill = $("#status");
   try {
     const s = await api("GET", "/api/status");
+    applyAccent(s.accent);
     pill.className = "pill " + (!s.pad ? "off" : s.paused ? "paused" : "on");
     $("#statusText").textContent = (s.pad ? "Pad connected" : "Pad not found") + (s.profile ? " · " + s.profile : "") + (s.paused ? " · paused" : "") + (s.locked ? " · keys locked" : "");
   } catch { pill.className = "pill off"; $("#statusText").textContent = "Dial not reachable"; }
@@ -887,6 +910,8 @@ function connectEvents() {
         else if (fresh) renderPad();
         light(m.key, true);
       } else { down.delete(m.key); light(m.key, false); }
+    } else if (m.t === "accent") {
+      applyAccent(m.accent);
     } else if (m.t === "lock") {
       poll();
     } else if (m.t === "fire") {

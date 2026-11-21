@@ -13,15 +13,25 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
   (TcpListener on 127.0.0.1, Host + X-Dial guards, SSE).
 
 ## Icons / fonts
-- `TrayIcon.cs` draws the tray glyph (ring + tick) with GDI+ at SM_CXSMICON for the primary monitor's DPI, white or
-  #1A1A1A by `SystemUsesLightTheme`; Program.cs redraws (NIM_MODIFY) on WM_SETTINGCHANGE "ImmersiveColorSet",
-  WM_DPICHANGED, WM_DISPLAYCHANGE. `Dial.exe --render-tray-preview <dir>` dumps the PNGs. Keep the stroke table in sync
-  with `tools/make-icons.py`, which generates `src/dial.ico` (badge). The favicon is an inline SVG in `index.html`.
+- `TrayIcon.cs` draws the badge (#1F1F1F disc + white ring/tick, like dial.ico and the favicon) with GDI+ at
+  SM_CXSMICON for the primary monitor's DPI; a dark taskbar (`SystemUsesLightTheme` 0) adds a 1 px #3A3A3A rim
+  (#2E2E2E at 16 px). Program.cs redraws (NIM_MODIFY) on WM_SETTINGCHANGE "ImmersiveColorSet", WM_DPICHANGED,
+  WM_DISPLAYCHANGE. `Dial.exe --render-tray-preview <dir>` dumps the PNGs. Keep the geometry table in sync with
+  `tools/make-icons.py` (`src/dial.ico`; 16/20 use whole-pixel strokes at runtime). The favicon is an inline SVG.
 - Settings page font: Fira Code 400/500/600 woff2 embedded and served at `/fonts/*` (whitelisted). Literal text
   (inputs, kbd, `.mono`, `.kid`, `.no-liga`) turns ligatures off.
-- OSD font: `web/fonts/FiraCode-500.ttf` (woff2 -> TTF via fontTools; one OFL.txt for all) is embedded and registered
-  privately with AddFontMemResourceEx on first use (removed on exit). GDI face = legacy name `Fira Code Medium`
-  (`Fira Code` + weight 500 snaps to 400/700); falls back to an installed one, then Segoe UI Variable. No ligatures.
+- OSD fonts: `web/fonts/DialFiraCode-Medium.ttf` (500, dark theme, GDI DrawText) and `DialFiraCode-Retina.ttf` (450,
+  light theme, GDI+ DrawString AntiAliasGridFit, #222226): official hinted v6.2 TTFs subset with pyftsubset to the
+  page woff2's 711 code points and renamed (name IDs 1/4/6 = "Dial Fira Code ...") because the user's installed
+  variable Fira Code also exposes "Fira Code Medium" etc. and would shadow them. GDI gets them via
+  AddFontMemResourceEx; GDI+ can't see those, so the Retina file also goes into a GDI+ private collection
+  (GdipPrivateAddMemoryFont, memory kept alive until exit). Light text is measured with GdipMeasureString so the
+  480 px cap + ellipsis (StringTrimmingEllipsisCharacter) match. Glyph icons stay GDI (Segoe Fluent). No ligatures.
+- Accent (`Accent.cs`, config `accent` system|violet|#rrggbb): system = AccentPalette (Light3..Dark3 order verified),
+  dark theme Light2 (-> Light3), light theme Dark1 (-> Dark2 -> Dark3) while < 3:1 vs the OSD panel and page
+  backgrounds; no palette -> DWM AccentColor mixed to white/black; else violet. Refreshed on ImmersiveColorSet,
+  WM_DWMCOLORIZATIONCOLORCHANGED (0x320) and config reloads; `/api/status` `accent` + SSE `{"t":"accent"}`; the page
+  sets `--accent` / `--on-accent` inline (CSS keeps violet as the initial value).
 - Tray menu dark mode: uxtheme ordinals 135/133/136 (SetPreferredAppMode, AllowDarkModeForWindow, FlushMenuThemes),
   re-applied on WM_SETTINGCHANGE `ImmersiveColorSet`.
 
@@ -49,3 +59,5 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
 - All DIAL_DIR copies share one mutex (`Local\Dial.Custom`): a second test copy just exits (and pokes the first
   `DialHost` window to open settings). Default config uses the hook (`swallow`), which intercepts the real pad;
   for OSD tests use `"swallow": false` + a bogus `vid`/`pid` and trigger via POST `/api/test`.
+- Headless Edge screenshots of the settings page: the http page never settles (SSE) and got force-darkened; render
+  index.html from a file with `fetch`/`EventSource` stubbed by the test copy's JSON, one `--user-data-dir` per run.

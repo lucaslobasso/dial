@@ -1,7 +1,7 @@
-// Tray glyph, drawn at runtime with GDI+ (flat API) at the exact small-icon size of the taskbar's monitor, in the
-// taskbar theme colour (like Windows' own tray glyphs): near-black on a light taskbar, white on a dark one.
-// The glyph is the navbar logo of the settings page: a ring with a short vertical tick (knob marker). The stroke
-// table is pixel-tuned for the common sizes; tools/make-icons.py uses the same proportions for dial.ico.
+// Tray icon, drawn at runtime with GDI+ (flat API) at the exact small-icon size of the taskbar's monitor: the badge of
+// the favicon and dial.ico, a #1F1F1F disc with the white ring + tick glyph (the settings page's navbar logo), the
+// same on both taskbar themes. On a dark taskbar a 1 px #3A3A3A rim keeps the disc edge visible (fainter at 16 px).
+// The glyph table is pixel-tuned for the common sizes and matches tools/make-icons.py (dial.ico).
 using System.Runtime.InteropServices;
 
 namespace Dial;
@@ -21,6 +21,10 @@ static unsafe class TrayIcon
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipSetPenStartCap(nint pen, int cap);
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipSetPenEndCap(nint pen, int cap);
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipDrawEllipse(nint g, nint pen, float x, float y, float w, float h);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipSetPixelOffsetMode(nint g, int mode);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipCreateSolidFill(uint argb, nint* brush);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipDeleteBrush(nint brush);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipFillEllipse(nint g, nint brush, float x, float y, float w, float h);
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipDrawLine(nint g, nint pen, float x1, float y1, float x2, float y2);
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipCreateHICONFromBitmap(nint bmp, nint* hicon);
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipSaveImageToFile(nint img, char* file, Guid* encoder, void* parms);
@@ -59,47 +63,61 @@ static unsafe class TrayIcon
         return s >= 8 ? s : 16;
     }
 
-    // size: (margin, ring stroke, tick width, tick top offset from glyph top, tick length), px
-    static (float m, float ring, float tw, float top, float len) Geometry(int s)
+    // size: (glyph outer diameter, ring stroke, tick width, tick top offset from the glyph top, tick length), px.
+    // 16/20/24 = tools/make-icons.py TUNED (dial.ico; 16/20 use whole-pixel strokes so GDI+ keeps them crisp); 32 and others = favicon proportions (ring r 9.6 + 2.2 stroke
+    // in a 32 box, tick 9.6..13.6 with round caps).
+    static (float d, float ring, float tw, float top, float len) Geometry(int s)
     {
         switch (s)
         {
-            case 16: return (1, 1.5f, 2, 2.0f, 4);
-            case 20: return (1, 2, 2, 2.5f, 5);
-            case 24: return (1, 2, 2, 2.5f, 6);
-            case 32: return (2, 2.5f, 2.5f, 3.5f, 8);
+            case 16: return (12, 2, 2, 2, 4);
+            case 20: return (14, 2, 2, 3, 4);
+            case 24: return (16, 2, 2, 2.5f, 4.5f);
+            case 32: return (21, 2, 2, 3, 6);
         }
-        float m = MathF.Round(s / 16f), d = s - 2 * m, r = d * 0.0875f;   // navbar proportions
-        return (m, r, r, d * 0.125f, d * 0.275f);
+        float k = s / 32f;
+        return (21.4f * k, 2.2f * k, 2.2f * k, 3.2f * k, 6.2f * k);
     }
 
-    /// <summary>Draws the glyph into a 32-bpp premultiplied GDI+ bitmap (caller disposes it), or 0 on failure.</summary>
-    static nint Draw(int s, bool light)
+    /// <summary>Draws the badge into a 32-bpp premultiplied GDI+ bitmap (caller disposes it), or 0 on failure.
+    /// lightTaskbar only decides the rim (dark taskbars get one).</summary>
+    static nint Draw(int s, bool lightTaskbar)
     {
         Ensure();
         if (!ready) return 0;
-        nint bmp = 0, g = 0, pen = 0, tick = 0;
+        nint bmp = 0, g = 0, pen = 0, tick = 0, brush = 0;
         try
         {
             if (GdipCreateBitmapFromScan0(s, s, 0, 0xE200B /* PixelFormat32bppPARGB */, null, &bmp) != 0) return 0;
             if (GdipGetImageGraphicsContext(bmp, &g) != 0) { GdipDisposeImage(bmp); return 0; }
-            GdipSetSmoothingMode(g, 4); // AntiAlias
-            uint argb = light ? 0xFF1A1A1Au : 0xFFFFFFFFu;
-            var (m, ring, tw, top, len) = Geometry(s);
-            float d = s - 2 * m;
-            if (GdipCreatePen1(argb, ring, 2 /* UnitPixel */, &pen) != 0) { GdipDisposeImage(bmp); return 0; }
-            GdipDrawEllipse(g, pen, m + ring / 2, m + ring / 2, d - ring, d - ring);
-            if (GdipCreatePen1(argb, tw, 2, &tick) == 0)
+            GdipSetSmoothingMode(g, 4);     // AntiAlias
+            GdipSetPixelOffsetMode(g, 4);   // Half: coordinates are pixel edges, like the supersampled dial.ico
+            // disc (+ rim on a dark taskbar: rim colour full size, disc inset by 1 px)
+            float inset = 0;
+            if (!lightTaskbar)
+            {
+                uint rim = s >= 20 ? 0xFF3A3A3Au : 0xFF2E2E2Eu;
+                if (GdipCreateSolidFill(rim, &brush) == 0) { GdipFillEllipse(g, brush, 0, 0, s, s); GdipDeleteBrush(brush); brush = 0; }
+                inset = 1;
+            }
+            if (GdipCreateSolidFill(0xFF1F1F1Fu, &brush) != 0) { GdipDisposeImage(bmp); return 0; }
+            GdipFillEllipse(g, brush, inset, inset, s - 2 * inset, s - 2 * inset);
+            // glyph: white ring + tick, centred
+            var (d, ring, tw, top, len) = Geometry(s);
+            float c = s / 2f, x0 = c - d / 2;
+            if (GdipCreatePen1(0xFFFFFFFFu, ring, 2 /* UnitPixel */, &pen) != 0) { GdipDisposeImage(bmp); return 0; }
+            GdipDrawEllipse(g, pen, x0 + ring / 2, x0 + ring / 2, d - ring, d - ring);
+            if (GdipCreatePen1(0xFFFFFFFFu, tw, 2, &tick) == 0)
             {
                 GdipSetPenStartCap(tick, 2); GdipSetPenEndCap(tick, 2); // round
-                float x = s / 2f;
-                GdipDrawLine(g, tick, x, m + top + tw / 2, x, m + top + len - tw / 2);
+                GdipDrawLine(g, tick, c, x0 + top + tw / 2, c, x0 + top + len - tw / 2);
             }
             nint b = bmp; bmp = 0;
             return b;
         }
         finally
         {
+            if (brush != 0) GdipDeleteBrush(brush);
             if (tick != 0) GdipDeletePen(tick);
             if (pen != 0) GdipDeletePen(pen);
             if (g != 0) GdipDeleteGraphics(g);

@@ -23,6 +23,8 @@ public sealed class Config
     public bool Osd { get; set; } = true;
     /// <summary>Hide F13-F24 from other apps while Dial runs, so the pad's keys never reach the focused window.</summary>
     public bool Swallow { get; set; } = true;
+    /// <summary>Accent colour (OSD volume bar, settings page): "system" = the Windows accent, "violet", or "#rrggbb".</summary>
+    public string Accent { get; set; } = "system";
     public int HoldMs { get; set; } = 450;
     public int DoubleMs { get; set; } = 250;
     /// <summary>Local port of the settings page (http://127.0.0.1:port/).</summary>
@@ -150,6 +152,7 @@ static class Settings
             var c = JsonSerializer.Deserialize(File.ReadAllText(Paths.ConfigFile), DialJson.Default.Config);
             if (c is null) return false;
             if (c.Profiles.Count == 0) c.Profiles = Defaults().Profiles;
+            c.Accent = Dial.Accent.Normalize(c.Accent);
             Current = c;
             stamp = t;
             Log.Write($"config: loaded {c.Profiles.Count} profile(s)");
@@ -172,6 +175,7 @@ static class Settings
             error = null;
             var c = JsonSerializer.Deserialize(json, DialJson.Default.Config);
             if (c is null) error = "empty config";
+            else c.Accent = Dial.Accent.Normalize(c.Accent);
             return c;
         }
         catch (JsonException e) { error = e.Message; return null; }
