@@ -1,7 +1,7 @@
 // Osd: a small Windows 11-style flyout (glyph + text + optional progress bar) at the bottom centre of the cursor's
-// monitor. Neutral monochrome, follows the system app theme. Rendered into a premultiplied 32-bit DIB and shown with
-// UpdateLayeredWindow (per-pixel alpha = anti-aliased rounded panel at ~88% opacity with opaque content, constant
-// alpha = fade). No blur on purpose (no DWM backdrop). All calls on the UI thread.
+// monitor. Neutral monochrome (violet accent on the volume bar only), Fira Code text, follows the system app theme.
+// Rendered into a premultiplied 32-bit DIB and shown with UpdateLayeredWindow (per-pixel alpha = anti-aliased rounded
+// panel at ~88% opacity with opaque content, constant alpha = fade). No blur on purpose (no DWM backdrop). All calls on the UI thread.
 // Never takes focus, never blocks clicks.
 using System.Runtime.InteropServices;
 
@@ -424,7 +424,8 @@ static unsafe class Osd
         int pad = Px(22, dpi), gap = Px(16, dpi);
         int gb = GlyphFontFor(dpi) != 0 ? Px(20, dpi) + Px(10, dpi) : 0;
         int need = pad * 2 + gb + tw + (hasPct ? nw + gap : 0);
-        int w = Math.Min(Math.Max(Px(236, dpi), need), maxW);
+        // grows with the text up to 480 px (monospace is wide), then the text ellipsizes (DT_END_ELLIPSIS)
+        int w = Math.Min(Math.Max(Px(236, dpi), need), Math.Min(maxW, Px(480, dpi)));
         return new Metrics { W = w, H = Px(52, dpi), NumW = nw, TextW = tw, Pad = pad, GlyphBox = gb, Gap = gap, Dpi = dpi };
     }
 
@@ -627,7 +628,7 @@ static unsafe class Osd
     }
 
     // Border = colour + alpha drawn over the panel (dark: white 10%, light: black 8%). Track is pre-blended over Bg
-    // and drawn opaque, like the rest of the content.
+    // and drawn opaque, like the rest of the content. Fill (volume bar progress) = Dial's violet accent, the only colour.
     static Theme ThemeFor(bool dark) => dark
         ? new Theme { Bg = Rgb(0x1F, 0x1F, 0x1F), Border = Rgb(0xFF, 0xFF, 0xFF), BorderAlpha = 26, Fg = Rgb(0xF5, 0xF5, 0xF5), Dim = Rgb(0xA3, 0xA3, 0xA3), Track = Rgb(0x3A, 0x3A, 0x3A), Fill = Rgb(0xA6, 0x8B, 0xFF) }
         : new Theme { Bg = Rgb(0xFA, 0xFA, 0xFA), Border = Rgb(0x00, 0x00, 0x00), BorderAlpha = 20, Fg = Rgb(0x17, 0x17, 0x17), Dim = Rgb(0x73, 0x73, 0x73), Track = Rgb(0xE1, 0xE1, 0xE1), Fill = Rgb(0x6D, 0x4F, 0xE0) };
