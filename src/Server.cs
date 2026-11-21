@@ -147,6 +147,16 @@ static class Server
                         break;
                     }
                 case ("GET", "/api/status"): Json(ns, 200, Engine.StatusJson()); break;
+                case ("GET", "/api/lock"):
+                case ("POST", "/api/lock"):
+                    {
+                        // body: on | off | toggle (GET = status). The state lives in memory only: a restart unlocks.
+                        int mode = req.Method == "GET" ? 3 : req.Body.Trim().ToLowerInvariant() switch { "on" => 1, "off" => 0, "toggle" => 2, "status" => 3, _ => -1 };
+                        if (mode < 0) { Json(ns, 400, Err("body must be on, off or toggle")); break; }
+                        if (Program.RequestLock(mode) is not bool locked) { Json(ns, 503, Err("Dial is busy")); break; }
+                        Json(ns, 200, locked ? "{\"locked\":true}" : "{\"locked\":false}");
+                        break;
+                    }
                 case ("GET", "/api/events"):
                     {
                         c.ReceiveTimeout = 0; c.SendTimeout = 5000;
@@ -243,7 +253,7 @@ static class Server
 
     static void Send(Stream s, int code, string type, byte[] body)
     {
-        var reason = code switch { 200 => "OK", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", _ => "Error" };
+        var reason = code switch { 200 => "OK", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 503 => "Service Unavailable", _ => "Error" };
         var head = $"HTTP/1.1 {code} {reason}\r\nContent-Type: {type}\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
         s.Write(Encoding.ASCII.GetBytes(head));
         s.Write(body);

@@ -3,40 +3,56 @@
 //  - Swallow (default): a WH_KEYBOARD_LL hook takes physical (non-injected) F13-F24 and hides them from every app.
 //    Only the pad sends those keys here, so the device is not checked.
 //  - No swallow: raw input (RIDEV_INPUTSINK) filtered to the pad's VID/PID; the keys also reach the focused app.
+//
+// Key lock (`Dial.exe --lock on`, Game mode): the same hook (installed while locked even when Swallow is off) blocks
+// physical Win, Alt+Tab, Alt+Esc, and turns Ctrl+Esc into a held Alt+Tab (tap = previous window, hold Ctrl + tap Esc =
+// cycle, Shift reverses). It never blocks F13-F24, so raw input keeps seeing the pad. In memory only: a restart unlocks.
 using System.Runtime.InteropServices;
 using static Dial.Native;
+using INPUT = Dial.Send.INPUT;
 
 namespace Dial;
 
 static unsafe class Input
 {
     const uint VK_F13 = 0x7C, VK_F24 = 0x87;
+    const uint VK_TAB = 0x09, VK_ESCAPE = 0x1B, VK_LWIN = 0x5B, VK_RWIN = 0x5C,
+        VK_LSHIFT = 0xA0, VK_RSHIFT = 0xA1, VK_LCONTROL = 0xA2, VK_RCONTROL = 0xA3, VK_LMENU = 0xA4, VK_RMENU = 0xA5;
     static nint hook, hwnd;
     static bool rawOn;
     static readonly Dictionary<nint, bool> padDevice = new();
-    /// <summary>Tests only (DIAL_ACCEPT_INJECTED=1): synthetic F13-F24 from SendInput act like the pad.</summary>
+    /// <summary>Tests only (DIAL_ACCEPT_INJECTED=1): synthetic F13-F24 from SendInput act like the pad, and synthetic
+    /// keys without Send.Marker count as physical for the key lock.</summary>
     static readonly bool AcceptInjected = Environment.GetEnvironmentVariable("DIAL_ACCEPT_INJECTED") == "1";
+
+    // Key lock state. Only touched on the UI thread (the hook runs there too), so no locking.
+    public static bool Locked { get; private set; }
+    static bool swallowPad, switching;
+    static bool lCtrl, rCtrl, lAlt, rAlt, lShift, rShift;      // physical modifier state, as the hook saw it
+    static bool winBlocked, tabBlocked, escBlocked;             // a blocked down whose up must be blocked too
 
     public static string KeyName(uint vk) => $"F{vk - VK_F13 + 13}";
     public static bool IsPadVk(uint vk) => vk is >= VK_F13 and <= VK_F24;
 
-    /// <summary>(Re)applies the input mode from the config. Safe to call again (resume, config change, watchdog).</summary>
+    /// <summary>(Re)applies the input mode from the config. Safe to call again (resume, config change, watchdog,
+    /// lock change).</summary>
     public static void Start(nint window)
     {
         hwnd = window;
         Stop();
-        if (Settings.Current.Swallow)
+        swallowPad = Settings.Current.Swallow;
+        if (swallowPad || Locked)
         {
             hook = SetWindowsHookExW(WH_KEYBOARD_LL, &HookProc, GetModuleHandleW(null), 0);
             if (hook == 0) Log.Write($"input: hook failed ({GetLastError()})");
         }
-        else
+        if (!swallowPad)
         {
             var rid = new RAWINPUTDEVICE { usUsagePage = 1, usUsage = 6, dwFlags = RIDEV_INPUTSINK, hwndTarget = hwnd };
             rawOn = RegisterRawInputDevices(&rid, 1, (uint)sizeof(RAWINPUTDEVICE)) != 0;
             if (!rawOn) Log.Write($"input: raw input failed ({GetLastError()})");
         }
-        if (Log.Debug) Log.Write($"input: {(hook != 0 ? "hook" : rawOn ? "raw input" : "none")}");
+        if (Log.Debug) Log.Write($"input: {(swallowPad ? (hook != 0 ? "hook" : "none") : rawOn ? "raw input" : "none")}{(Locked ? $", lock hook {(hook != 0 ? "on" : "FAILED")}" : "")}");
     }
 
     public static void Stop()
@@ -50,6 +66,50 @@ static unsafe class Input
         }
     }
 
+    /// <summary>UI thread. Turns the key lock on or off; true when the state changed.</summary>
+    public static bool SetLock(bool on)
+    {
+        if (on == Locked) return false;
+        Locked = on;
+        if (on)
+        {
+            // the hook only tracks modifiers while installed: start from what Windows thinks is held now
+            lCtrl = Held(VK_LCONTROL); rCtrl = Held(VK_RCONTROL); lAlt = Held(VK_LMENU); rAlt = Held(VK_RMENU);
+            lShift = Held(VK_LSHIFT); rShift = Held(VK_RSHIFT);
+        }
+        else EndSwitch();
+        if (!swallowPad || hook == 0) Start(hwnd); // install the hook for the lock / remove it again (raw input mode)
+        Log.Write(on ? "lock: keys locked" : "lock: keys unlocked");
+        return true;
+    }
+
+    /// <summary>After sleep a key-up may be lost: forget held modifiers and close the switcher.</summary>
+    public static void ResetKeys()
+    {
+        EndSwitch();
+        lCtrl = rCtrl = lAlt = rAlt = lShift = rShift = false;
+        winBlocked = tabBlocked = escBlocked = false;
+    }
+
+    static bool Held(uint vk) => (GetAsyncKeyState((int)vk) & 0x8000) != 0;
+
+    /// <summary>Leaves the Ctrl+Esc switcher: releases the injected Alt (commits the selection).</summary>
+    static void EndSwitch()
+    {
+        if (!switching) return;
+        switching = false;
+        INPUT* i = stackalloc INPUT[1];
+        i[0] = Key(VK_LMENU, true);
+        SendInput(1, i, sizeof(INPUT));
+        if (Log.Debug) Log.Write("lock: switch end (inject Alt up)");
+    }
+
+    static INPUT Key(uint vk, bool up) => new()
+    {
+        type = 1 /* INPUT_KEYBOARD */, wVk = (ushort)vk, wScan = (ushort)MapVirtualKeyW(vk, 0),
+        dwFlags = (up ? 2u /* KEYEVENTF_KEYUP */ : 0) | (vk == VK_RCONTROL ? 1u /* EXTENDEDKEY */ : 0), dwExtraInfo = Send.Marker,
+    };
+
     [UnmanagedCallersOnly]
     static nint HookProc(int code, nint wParam, nint lParam)
     {
@@ -57,15 +117,86 @@ static unsafe class Input
         {
             var k = (KBDLLHOOKSTRUCT*)lParam;
             bool physical = (k->flags & LLKHF_INJECTED) == 0 || (AcceptInjected && k->dwExtraInfo != Send.Marker);
-            if (IsPadVk(k->vkCode) && physical && !Engine.Paused)
+            if (physical)
             {
-                // Never do slow work here: Windows drops hooks that take too long. Engine.OnKey only updates state.
-                try { Engine.OnKey(KeyName(k->vkCode), (k->flags & LLKHF_UP) == 0); } catch (Exception e) { Log.Write("input: " + e.Message); }
-                return 1;
+                uint vk = k->vkCode;
+                if (IsPadVk(vk))
+                {
+                    if (swallowPad && !Engine.Paused)
+                    {
+                        // Never do slow work here: Windows drops hooks that take too long. Engine.OnKey only updates state.
+                        try { Engine.OnKey(KeyName(vk), (k->flags & LLKHF_UP) == 0); } catch (Exception e) { Log.Write("input: " + e.Message); }
+                        return 1;
+                    }
+                }
+                else if (LockKey(vk, (k->flags & LLKHF_UP) == 0)) return 1;
             }
         }
         return CallNextHookEx(0, code, wParam, lParam);
     }
+
+    /// <summary>Key lock for one physical non-pad key edge; true = block it. No allocation, no I/O (unless DIAL_DEBUG).</summary>
+    static bool LockKey(uint vk, bool down)
+    {
+        switch (vk)
+        {
+            case VK_LCONTROL or VK_RCONTROL:
+                if (vk == VK_LCONTROL) lCtrl = down; else rCtrl = down;
+                if (!switching) return false;
+                if (down) return true; // auto-repeat: the OS must not see Ctrl again (Ctrl+Alt+Tab = sticky switcher)
+                EndSwitch();           // Ctrl released: commit the selection
+                return true;           // its down was already released by the injected Ctrl up
+            case VK_LMENU: lAlt = down; return false;
+            case VK_RMENU: rAlt = down; return false;
+            case VK_LSHIFT: lShift = down; return false;
+            case VK_RSHIFT: rShift = down; return false;
+            case VK_LWIN or VK_RWIN:
+                if (down) { if (!Locked) return false; winBlocked = true; Trace("Win down blocked"); return true; }
+                if (!winBlocked) return false;
+                winBlocked = false; Trace("Win up blocked");
+                return true;
+            case VK_TAB:
+                if (down) { if (!Locked || !(lAlt || rAlt)) return false; tabBlocked = true; Trace("Alt+Tab blocked"); return true; }
+                if (!tabBlocked) return false;
+                tabBlocked = false;
+                return true;
+            case VK_ESCAPE:
+                if (!down)
+                {
+                    if (!escBlocked) return false;
+                    escBlocked = false;
+                    return true;
+                }
+                if (!Locked) return false;
+                if (switching) { escBlocked = true; Inject(false); return true; }
+                // Ctrl+Shift+Esc stays Task Manager; plain Ctrl+Esc (Start) becomes the switcher
+                if ((lCtrl || rCtrl) && !(lShift || rShift)) { escBlocked = true; Inject(true); return true; }
+                if (lAlt || rAlt) { escBlocked = true; Trace("Alt+Esc blocked"); return true; }
+                return false;
+        }
+        return false;
+    }
+
+    /// <summary>Ctrl+Esc: first press opens the switcher (Ctrl up, Alt down, Tab), later presses move it (Tab; with
+    /// Shift held physically, the OS reads Shift+Alt+Tab and goes back).</summary>
+    static void Inject(bool first)
+    {
+        INPUT* i = stackalloc INPUT[5];
+        uint n = 0;
+        if (first)
+        {
+            if (lCtrl) i[n++] = Key(VK_LCONTROL, true);
+            if (rCtrl) i[n++] = Key(VK_RCONTROL, true);
+            i[n++] = Key(VK_LMENU, false);
+            switching = true;
+        }
+        i[n++] = Key(VK_TAB, false);
+        i[n++] = Key(VK_TAB, true);
+        uint sent = SendInput(n, i, sizeof(INPUT));
+        if (Log.Debug) Trace(first ? $"Ctrl+Esc: switch start (inject Ctrl up, Alt down, Tab) sent {sent}/{n}" : $"Ctrl+Esc: next{(lShift || rShift ? " (Shift = back)" : "")} sent {sent}/{n}");
+    }
+
+    static void Trace(string s) { if (Log.Debug) Log.Write("lock: " + s); }
 
     /// <summary>WM_INPUT handler (raw input mode).</summary>
     public static void OnRawInput(nint lParam)

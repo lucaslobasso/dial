@@ -15,6 +15,7 @@ tray app and one settings page.
   - **cycle or set the default output or mic** (all roles)
   - **display mode** (extend / screen 1 / screen 2 / duplicate) and **rotate a monitor** (landscape ↔ portrait)
   - run programs, scripts and URLs, key combos and typed text
+  - **key lock** (`lock`, target `on` / `off` / `toggle`), see below
 - **On-screen display:** a Windows 11-style flyout. It updates in place while you spin the knob.
 
 ![OSD](docs/osd.png)
@@ -40,8 +41,6 @@ anything. To undo it, run `Dial.exe --pad restore <that file>`. `Dial.exe --pad 
 > Windows Security > Protection history.
 
 ## Keys
-| Pad | Sends | Default |
-|---|---|---|
 The knob sits on top and the four keys are in a row below it, numbered left to right.
 
 | Pad | Sends | Default |
@@ -57,6 +56,21 @@ The knob sits on top and the four keys are in a row below it, numbered left to r
 | Hold Key 1 + turn | | Volume of the app in front ±4 |
 
 If a drawn key is not the one you pressed, use **Identify a key** on the settings page.
+
+## Key lock
+For games: `Dial.exe --lock on|off|toggle|status` (or the `lock` action) makes the running Dial block keys you hit
+by accident. While locked:
+- **Win** (left and right) does nothing: no Start menu, no Win+ shortcuts.
+- **Alt+Tab**, Shift+Alt+Tab and **Alt+Esc** are blocked.
+- **Ctrl+Esc** is the window switcher instead: tap it for the previous window, or hold Ctrl and tap Esc to cycle
+  (add Shift to go back). It never opens Start. Ctrl+Shift+Esc still opens Task Manager.
+
+Only physical keys are affected; the pad and Dial's own key combos keep working. The lock lives in memory only, so
+restarting Dial always unlocks. Right-click the tray icon > **Unlock keys** is the escape hatch.
+
+`--lock` talks to the running copy over its local settings server (the port from the config) and prints `locked`
+or `unlocked`. Exit code 0 means the running Dial answered, 1 means no Dial answered or the argument was wrong. Dial
+is a GUI app, so in PowerShell wait for it with `Start-Process -Wait -PassThru` (or pipe: `Dial.exe --lock on | Out-Null`).
 
 ## Config
 The config file is `%APPDATA%\Dial\config.json`. Saving it applies the change immediately, and the settings page writes the same file. `swallow: true` (the default)

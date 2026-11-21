@@ -416,7 +416,8 @@ async function api(method, path, body) {
   return j;
 }
 
-const TYPES = [["media","Media"],["volume","Volume"],["mute","Mute"],["micMute","Mic mute"],["audioCycle","Cycle audio device"],["audioSet","Set audio device"],["display","Display mode"],["displayCycle","Cycle display modes"],["rotate","Rotate screen"],["run","Run program"],["keys","Key combo"],["text","Type text"],["none","None"]];
+const TYPES = [["media","Media"],["volume","Volume"],["mute","Mute"],["micMute","Mic mute"],["audioCycle","Cycle audio device"],["audioSet","Set audio device"],["display","Display mode"],["displayCycle","Cycle display modes"],["rotate","Rotate screen"],["run","Run program"],["keys","Key combo"],["text","Type text"],["lock","Key lock"],["none","None"]];
+const LOCKS = [["toggle","Toggle"],["on","Lock"],["off","Unlock"]];
 const TYPE_LABEL = Object.fromEntries(TYPES);
 const MEDIA = [["playPause","Play / pause"],["next","Next track"],["prev","Previous track"],["stop","Stop"]];
 const MEDIA_SHORT = [["playPause","Play / pause"],["next","Next"],["prev","Previous"],["stop","Stop"]];
@@ -478,6 +479,7 @@ function actSummary(a) {
   else if (a.type === "audioSet") s = a.target || s;
   else if (a.type === "rotate") s = "Rotate screen " + (a.target || "1");
   else if (a.type === "keys") s = a.target || s;
+  else if (a.type === "lock") s = a.target === "on" ? "Lock keys" : a.target === "off" ? "Unlock keys" : "Toggle key lock";
   else if (a.type === "displayCycle") s = "Cycle displays";
   return s;
 }
@@ -630,6 +632,7 @@ function newAct(type) {
     case "displayCycle": a.list = ["internal", "extend"]; break;
     case "rotate": a.target = "1"; a.list = ["0", "90"]; break;
     case "run": case "keys": case "text": a.target = ""; break;
+    case "lock": a.target = "toggle"; break;
   }
   return a;
 }
@@ -659,6 +662,10 @@ function actEditor(a, setAct, inheritHint) {
   }
   if (t === "mute") grid.append(...targetFields(a));
   if (t === "micMute") root.append(h("p", { class: "note" }, "Toggles mute on the default recording device."));
+  if (t === "lock") {
+    grid.append(grp("Command", seg(LOCKS, a.target || "toggle", v => { a.target = v; refreshPanel(); }, { cls: "full", label: "Command" }), "wide"));
+    root.append(h("p", { class: "note" }, "Blocks Win, Alt+Tab and Alt+Esc; Ctrl+Esc switches windows instead. Not saved: restarting Dial unlocks."));
+  }
   if (t === "audioCycle" || t === "audioSet") {
     grid.append(grp("Device type", seg(FLOW, a.flow || "render", v => { a.flow = v; if (t === "audioSet") a.target = ((devices[v] || [])[0] || {}).name || ""; else a.list = []; refreshPanel(); }, { cls: "full", label: "Device type" })));
   }
@@ -849,7 +856,7 @@ async function poll() {
   try {
     const s = await api("GET", "/api/status");
     pill.className = "pill " + (!s.pad ? "off" : s.paused ? "paused" : "on");
-    $("#statusText").textContent = (s.pad ? "Pad connected" : "Pad not found") + (s.profile ? " · " + s.profile : "") + (s.paused ? " · paused" : "");
+    $("#statusText").textContent = (s.pad ? "Pad connected" : "Pad not found") + (s.profile ? " · " + s.profile : "") + (s.paused ? " · paused" : "") + (s.locked ? " · keys locked" : "");
   } catch { pill.className = "pill off"; $("#statusText").textContent = "Dial not reachable"; }
 }
 function light(id, on) {
@@ -868,6 +875,8 @@ function connectEvents() {
         else if (fresh) renderPad();
         light(m.key, true);
       } else { down.delete(m.key); light(m.key, false); }
+    } else if (m.t === "lock") {
+      poll();
     } else if (m.t === "fire") {
       toast(m.text || m.key, [m.gesture || "", m.key ? h("kbd", { class: "k" }, m.key) : null]);
     }

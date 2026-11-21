@@ -62,6 +62,7 @@ public sealed class Binding
 /// run          Target = exe / file / URL / .lnk; Args = arguments
 /// keys         Target = combo, e.g. "ctrl+shift+esc", "win+v", "shift+f8"
 /// text         Target = text to type
+/// lock         Target = on | off | toggle (default): key lock (Win, Alt+Tab, Alt+Esc; Ctrl+Esc switches windows)
 /// none         does nothing (in an app profile: blocks the default profile's binding)</summary>
 public sealed class Act
 {
@@ -125,6 +126,17 @@ static class Settings
         };
         c.Profiles.Add(new Profile { Name = "Default", Keys = keys });
         return c;
+    }
+
+    /// <summary>The configured port, read without writing anything (for `--lock` in a second process).</summary>
+    public static int ReadPort()
+    {
+        try
+        {
+            if (File.Exists(Paths.ConfigFile) && JsonSerializer.Deserialize(File.ReadAllText(Paths.ConfigFile), DialJson.Default.Config) is { } c) return c.Port;
+        }
+        catch { }
+        return new Config().Port;
     }
 
     /// <summary>Loads the config if the file changed; writes the defaults on first run. True when it changed.</summary>

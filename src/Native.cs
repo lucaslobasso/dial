@@ -53,7 +53,7 @@ static unsafe class Native
     public const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIM_SETVERSION = 4;
     public const uint NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4, NIF_SHOWTIP = 0x80;
     public const uint NIN_SELECT = 0x400, NIN_KEYSELECT = 0x401;
-    public const uint MF_STRING = 0, MF_SEPARATOR = 0x800, MF_CHECKED = 0x8;
+    public const uint MF_STRING = 0, MF_SEPARATOR = 0x800, MF_CHECKED = 0x8, MF_GRAYED = 0x1;
     public const uint TPM_RETURNCMD = 0x100, TPM_RIGHTBUTTON = 0x2, TPM_BOTTOMALIGN = 0x20;
     public const nint HWND_MESSAGE = -3;
     public const uint PBT_APMRESUMEAUTOMATIC = 0x12;
@@ -91,6 +91,11 @@ static unsafe class Native
     [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)] public static extern nint FindWindowW(string cls, string? name);
     [DllImport("user32.dll", ExactSpelling = true)] public static extern nint LoadIconW(nint inst, nint name);
     [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessageW(string name);
+    [DllImport("user32.dll", ExactSpelling = true)] public static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll", ExactSpelling = true)] public static extern uint SendInput(uint n, Send.INPUT* inputs, int cb);
+    [DllImport("user32.dll", ExactSpelling = true)] public static extern uint MapVirtualKeyW(uint code, uint mapType);
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    public static extern nint SendMessageTimeoutW(nint h, uint msg, nint w, nint l, uint flags, uint ms, out nint result);
 
     // kernel32
     [DllImport("kernel32.dll", ExactSpelling = true)] public static extern nint GetModuleHandleW(char* name);

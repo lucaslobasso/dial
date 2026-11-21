@@ -187,9 +187,24 @@ static class Engine
             case "run": return Send.Run(a.Target ?? "", a.Args);
             case "keys": return Send.Keys(a.Target ?? "");
             case "text": return Send.Text(a.Target ?? "");
+            case "lock": return Lock(a.Target);
             case "none": return new Feedback("");
             default: return new Feedback($"Unknown action: {a.Type}");
         }
+    }
+
+    /// <summary>The "lock" action (worker thread): the change itself runs on the UI thread, which owns the hook. The
+    /// OSD comes from this feedback, so the UI side stays quiet.</summary>
+    static Feedback Lock(string? target)
+    {
+        int mode = (target ?? "toggle").Trim().ToLowerInvariant() switch { "on" => 1, "off" => 0, "toggle" or "" => 2, _ => -1 };
+        if (mode < 0) return new Feedback($"Unknown lock target: {target}");
+        return Program.RequestLock(mode, quiet: true) switch
+        {
+            true => new Feedback("Keys locked"),
+            false => new Feedback("Keys unlocked"),
+            null => new Feedback("Couldn't change the key lock"),
+        };
     }
 
     static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
@@ -218,6 +233,6 @@ static class Engine
             catch { padCached = false; }
             padCheckedAt = Environment.TickCount64;
         }
-        return $$"""{"pad":{{(padCached ? "true" : "false")}},"profile":"{{JsonEncodedText.Encode(LastProfile)}}","paused":{{(Paused ? "true" : "false")}},"mode":"{{(Settings.Current.Swallow ? "hook" : "raw")}}","version":"{{typeof(Engine).Assembly.GetName().Version?.ToString(3)}}"}""";
+        return $$"""{"pad":{{(padCached ? "true" : "false")}},"profile":"{{JsonEncodedText.Encode(LastProfile)}}","paused":{{(Paused ? "true" : "false")}},"locked":{{(Input.Locked ? "true" : "false")}},"mode":"{{(Settings.Current.Swallow ? "hook" : "raw")}}","version":"{{typeof(Engine).Assembly.GetName().Version?.ToString(3)}}"}""";
     }
 }
