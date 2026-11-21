@@ -166,6 +166,14 @@ static class Server
                         keep = true;
                         break;
                     }
+                case ("GET", "/fonts/FiraCode-400.woff2" or "/fonts/FiraCode-500.woff2" or "/fonts/FiraCode-600.woff2"): // whitelist, no traversal
+                    using (var rs = typeof(Server).Assembly.GetManifestResourceStream(path[1..]))
+                    {
+                        if (rs is null) { Send(ns, 404, "text/plain", "not found"); break; }
+                        var ms = new MemoryStream(); rs.CopyTo(ms);
+                        Send(ns, 200, "font/woff2", ms.ToArray(), "public, max-age=31536000, immutable");
+                    }
+                    break;
                 default:
                     Send(ns, req.Method is "GET" or "PUT" or "POST" ? 404 : 405, "text/plain", "not found");
                     break;
@@ -251,10 +259,10 @@ static class Server
     static void Json(Stream s, int code, string json) => Send(s, code, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
     static void Send(Stream s, int code, string type, string body) => Send(s, code, type, Encoding.UTF8.GetBytes(body));
 
-    static void Send(Stream s, int code, string type, byte[] body)
+    static void Send(Stream s, int code, string type, byte[] body, string cache = "no-store")
     {
         var reason = code switch { 200 => "OK", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 503 => "Service Unavailable", _ => "Error" };
-        var head = $"HTTP/1.1 {code} {reason}\r\nContent-Type: {type}\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
+        var head = $"HTTP/1.1 {code} {reason}\r\nContent-Type: {type}\r\nContent-Length: {body.Length}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
         s.Write(Encoding.ASCII.GetBytes(head));
         s.Write(body);
         s.Flush();

@@ -15,7 +15,7 @@ static unsafe class Program
     const string WindowClass = "DialHost";
 
     public static nint Hwnd;
-    static nint watch, icon;
+    static nint watch, icon, trayIcon;
     static uint wmTaskbarCreated, wmOpenSettings;
 
     static int Main(string[] args)
@@ -23,6 +23,7 @@ static unsafe class Program
         if (args is ["--pad", ..]) return Pad.Cli(args[1..]);
         if (args is ["--lock", ..]) return LockCli(args.Length == 2 ? args[1] : "");
         if (args is ["--version"]) { AttachConsole(0xFFFFFFFF); Console.WriteLine(typeof(Program).Assembly.GetName().Version?.ToString(3)); return 0; }
+        if (args is ["--render-tray-preview", ..]) { AttachConsole(0xFFFFFFFF); return TrayIcon.RenderPreview(args.Length > 1 ? args[1] : "."); }
         bool openSettings = args is ["--settings"];
 
         wmOpenSettings = RegisterWindowMessageW("Dial.OpenSettings");
@@ -108,8 +109,10 @@ static unsafe class Program
                     if ((uint)w == PBT_APMRESUMEAUTOMATIC) { Engine.Reset(); Input.ResetKeys(); Input.Start(Hwnd); }
                     break;
                 case WM_DESTROY: PostQuitMessage(0); return 0;
-                case WM_SETTINGCHANGE:
-                    if (l != 0 && new string((char*)l) == "ImmersiveColorSet") ApplyMenuTheme(Hwnd); // light/dark switch
+                case 0x7E /* WM_DISPLAYCHANGE */:
+                case 0x2E0 /* WM_DPICHANGED */: RefreshTrayIcon(); break;
+                case 0x1A /* WM_SETTINGCHANGE */:
+                    if (l != 0 && new string((char*)l) == "ImmersiveColorSet") { RefreshTrayIcon(); ApplyMenuTheme(Hwnd); } // theme switched
                     break;
                 default:
                     if (msg == wmTaskbarCreated && msg != 0) AddTray(); // Explorer restarted
@@ -163,12 +166,36 @@ static unsafe class Program
         var nid = TrayData();
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = icon;
+        SetTrayIcon();
+        nid.hIcon = trayIcon != 0 ? trayIcon : icon;
         Copy(Tip(), nid.szTip, 128);
         Shell_NotifyIconW(NIM_DELETE, &nid);
         if (Shell_NotifyIconW(NIM_ADD, &nid) == 0) { Log.Write("tray: could not add the icon"); return; }
         nid.uVersion = 4;
         Shell_NotifyIconW(NIM_SETVERSION, &nid);
+    }
+
+    static string GlyphInfo() => $"{TrayIcon.SmallIconSize()}px, {(TrayIcon.TaskbarIsLight() ? "dark" : "white")}";
+
+    // (Re)draw the glyph for the current DPI + taskbar theme; the previous HICON is destroyed.
+    static void SetTrayIcon()
+    {
+        nint fresh = TrayIcon.Create(), old = trayIcon;
+        trayIcon = fresh;
+        TrayIcon.Destroy(old);
+        Log.Write("tray: glyph " + (fresh != 0 ? GlyphInfo() : "draw failed, exe icon"));
+    }
+
+    static void RefreshTrayIcon()
+    {
+        var nid = TrayData();
+        nid.uFlags = NIF_ICON;
+        nint old = trayIcon, fresh = TrayIcon.Create();
+        nid.hIcon = fresh != 0 ? fresh : icon;
+        trayIcon = fresh;
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+        TrayIcon.Destroy(old);
+        Log.Write("tray: glyph refreshed " + (fresh != 0 ? GlyphInfo() : "(exe icon)"));
     }
 
     static void UpdateTip()
@@ -284,6 +311,7 @@ static unsafe class Program
         Osd.Shutdown();
         var nid = TrayData();
         Shell_NotifyIconW(NIM_DELETE, &nid);
+        TrayIcon.Destroy(trayIcon); trayIcon = 0;
         if (watch != 0) FindCloseChangeNotification(watch);
         Log.Write("exit");
     }
