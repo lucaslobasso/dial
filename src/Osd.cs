@@ -1,13 +1,15 @@
-// Osd: a small Windows 11-style flyout (text + optional progress bar) at the bottom centre of the cursor's monitor.
-// All calls on the UI thread (the one running the message loop). Never takes focus, never blocks clicks.
+// Osd: a small Windows 11-style pill flyout (glyph + text + optional progress bar) at the bottom centre of the cursor's
+// monitor. Neutral monochrome, follows the system app theme. Rendered into a premultiplied 32-bit DIB and shown with
+// UpdateLayeredWindow (per-pixel alpha = anti-aliased pill, constant alpha = fade). All calls on the UI thread.
+// Never takes focus, never blocks clicks.
 using System.Runtime.InteropServices;
 
 namespace Dial;
 
 static unsafe class Osd
 {
-    const int HideMs = 1200;
-    const nuint TimerId = 1;
+    const int HideMs = 1400, FadeInMs = 120, FadeOutMs = 180, FadeTickMs = 15;
+    const nuint HideTimerId = 1, FadeTimerId = 2;
     const string ClassName = "DialOsd";
 
     // ---- Win32 -------------------------------------------------------------------------------------------------
@@ -16,7 +18,7 @@ static unsafe class Osd
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct SIZE { public int Cx, Cy; }
     [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public uint cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
-    [StructLayout(LayoutKind.Sequential)] struct PAINTSTRUCT { public nint hdc; public int fErase; public RECT rcPaint; public int fRestore, fIncUpdate; public fixed byte rgbReserved[32]; }
+    [StructLayout(LayoutKind.Sequential)] struct BLENDFUNCTION { public byte Op, Flags, Alpha, Format; }
     [StructLayout(LayoutKind.Sequential)]
     struct BITMAPINFOHEADER
     {
@@ -37,14 +39,13 @@ static unsafe class Osd
 
     const uint WS_POPUP = 0x80000000;
     const uint WS_EX_TOPMOST = 0x8, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_LAYERED = 0x80000, WS_EX_NOACTIVATE = 0x08000000;
-    const uint WM_PAINT = 0xF, WM_ERASEBKGND = 0x14, WM_MOUSEACTIVATE = 0x21, WM_NCHITTEST = 0x84, WM_TIMER = 0x113;
+    const uint WM_ERASEBKGND = 0x14, WM_MOUSEACTIVATE = 0x21, WM_NCHITTEST = 0x84, WM_TIMER = 0x113;
     const int MA_NOACTIVATE = 3, HTTRANSPARENT = -1;
     const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4;
-    const uint SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
+    const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 0x10;
     static readonly nint HWND_TOPMOST = -1;
-    const uint LWA_ALPHA = 2;
-    const uint DT_LEFT = 0, DT_RIGHT = 2, DT_VCENTER = 4, DT_SINGLELINE = 0x20, DT_NOPREFIX = 0x800, DT_END_ELLIPSIS = 0x8000;
-    const uint SRCCOPY = 0xCC0020;
+    const uint ULW_ALPHA = 2;
+    const uint DT_LEFT = 0, DT_CENTER = 1, DT_RIGHT = 2, DT_VCENTER = 4, DT_SINGLELINE = 0x20, DT_NOPREFIX = 0x800, DT_END_ELLIPSIS = 0x8000;
     const int TRANSPARENT = 1;
     const uint MONITOR_DEFAULTTONEAREST = 2;
     static readonly nint DPI_PER_MONITOR_V2 = -4;
@@ -59,18 +60,12 @@ static unsafe class Osd
     [DllImport("user32.dll", ExactSpelling = true)] static extern int GetCursorPos(POINT* p);
     [DllImport("user32.dll", ExactSpelling = true)] static extern nint MonitorFromPoint(POINT p, uint flags);
     [DllImport("user32.dll", ExactSpelling = true)] static extern int GetMonitorInfoW(nint mon, MONITORINFO* mi);
-    [DllImport("user32.dll", ExactSpelling = true)] static extern nint BeginPaint(nint hwnd, PAINTSTRUCT* ps);
-    [DllImport("user32.dll", ExactSpelling = true)] static extern int EndPaint(nint hwnd, PAINTSTRUCT* ps);
-    [DllImport("user32.dll", ExactSpelling = true)] static extern int InvalidateRect(nint hwnd, RECT* r, int erase);
-    [DllImport("user32.dll", ExactSpelling = true)] static extern int UpdateWindow(nint hwnd);
-    [DllImport("user32.dll", ExactSpelling = true)] static extern int SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
-    [DllImport("user32.dll", ExactSpelling = true)] static extern int GetClientRect(nint hwnd, RECT* r);
+    [DllImport("user32.dll", ExactSpelling = true)] static extern int UpdateLayeredWindow(nint hwnd, nint dst, POINT* ptDst, SIZE* size, nint src, POINT* ptSrc, uint key, BLENDFUNCTION* blend, uint flags);
     [DllImport("user32.dll", ExactSpelling = true)] static extern int FillRect(nint dc, RECT* r, nint brush);
     [DllImport("user32.dll", ExactSpelling = true)] static extern int DrawTextW(nint dc, char* text, int len, RECT* r, uint fmt);
     [DllImport("user32.dll", ExactSpelling = true)] static extern nint SetThreadDpiAwarenessContext(nint ctx);
     [DllImport("kernel32.dll", ExactSpelling = true)] static extern nint GetModuleHandleW(char* name);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern nint CreateCompatibleDC(nint dc);
-    [DllImport("gdi32.dll", ExactSpelling = true)] static extern nint CreateCompatibleBitmap(nint dc, int w, int h);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern nint CreateDIBSection(nint dc, BITMAPINFOHEADER* bi, uint usage, void** bits, nint section, uint offset);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern nint SelectObject(nint dc, nint obj);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern int DeleteObject(nint obj);
@@ -81,13 +76,10 @@ static unsafe class Osd
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern int GetTextExtentPoint32W(nint dc, char* s, int len, SIZE* size);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern int SetBkMode(nint dc, int mode);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern uint SetTextColor(nint dc, uint color);
-    [DllImport("gdi32.dll", ExactSpelling = true)] static extern int BitBlt(nint dst, int x, int y, int w, int h, nint src, int sx, int sy, uint rop);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern int GdiFlush();
     [DllImport("shcore.dll", ExactSpelling = true)] static extern int GetDpiForMonitor(nint mon, int type, uint* dx, uint* dy);
-    [DllImport("dwmapi.dll", ExactSpelling = true)] static extern int DwmSetWindowAttribute(nint hwnd, uint attr, void* val, uint size);
-    [DllImport("dwmapi.dll", ExactSpelling = true)] static extern int DwmGetColorizationColor(uint* color, int* opaque);
     [DllImport("advapi32.dll", ExactSpelling = true)] static extern int RegGetValueW(nint key, char* sub, char* value, uint flags, uint* type, void* data, uint* size);
-    // GDI+ flat API: anti-aliased rounded shapes (GDI alone gives jagged 4 px bars).
+    // GDI+ flat API: anti-aliased rounded shapes.
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdiplusStartup(nuint* token, GdiplusStartupInput* input, void* output);
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipCreateFromHDC(nint dc, nint* g);
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipDeleteGraphics(nint g);
@@ -102,16 +94,15 @@ static unsafe class Osd
 
     // ---- State -------------------------------------------------------------------------------------------------
 
-    struct Theme { public uint Bg, Fg, Track, Fill, Border; }
-    struct Metrics { public int W, H, NumW; public uint Dpi; }
+    struct Theme { public uint Bg, Border, Fg, Dim, Track, Fill; }
+    struct Metrics { public int W, H, NumW, TextW, Pad, GlyphBox, Gap; public uint Dpi; }
 
-    static nint _hwnd, _hinst;
+    // Window state: 0 hidden, 1 shown/fading in, 2 fading out.
+    static nint _hwnd, _hinst, _srcDc, _srcBmp, _srcOld;
     static bool _classRegistered, _gdipReady, _wndFailed;
-    static string _text = "";
-    static int _pct = -1;
-    static Metrics _m;
-    static Theme _theme;
-    static readonly Dictionary<uint, nint> Fonts = new();
+    static int _state, _alpha, _fadeFrom, _fadeTo, _fadeMs, _w, _h;
+    static long _fadeStart;
+    static readonly Dictionary<uint, nint> Fonts = new(), GlyphFonts = new();
 
     // ---- Public API --------------------------------------------------------------------------------------------
 
@@ -122,9 +113,9 @@ static unsafe class Osd
         {
             if (_hwnd == 0 && !EnsureWindow()) return;
 
-            _text = text ?? "";
-            _pct = percent is int p ? Math.Clamp(p, 0, 100) : -1;
-            _theme = ReadTheme(out _);
+            text ??= "";
+            int pct = percent is int p ? Math.Clamp(p, 0, 100) : -1;
+            var theme = ThemeFor(!AppsUseLightTheme());
 
             POINT cur; GetCursorPos(&cur);
             var mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
@@ -133,18 +124,24 @@ static unsafe class Osd
             uint dpi = 96, dy;
             if (GetDpiForMonitor(mon, 0, &dpi, &dy) != 0 || dpi == 0) dpi = 96;
 
-            var m = Measure(dpi, _text, _pct >= 0);
             int workW = mi.rcWork.Right - mi.rcWork.Left;
-            if (m.W > workW) m.W = workW;
-            _m = m;
+            var m = Measure(dpi, text, pct >= 0, workW - Px(24, dpi));
+            ReleaseSource();
+            nint dc, bmp, old;
+            if (!Render(m, text, pct, theme, &dc, &bmp, &old, out _)) return;
+            _srcDc = dc; _srcBmp = bmp; _srcOld = old;
+            _w = m.W; _h = m.H;
             int x = mi.rcWork.Left + (workW - m.W) / 2;
-            int y = mi.rcWork.Bottom - m.H - Px(48, dpi);
+            int y = mi.rcWork.Bottom - m.H - Px(56, dpi);
 
-            SetWindowPos(_hwnd, HWND_TOPMOST, x, y, m.W, m.H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            // A fresh show fades in; an update while visible keeps the current alpha (no re-fade).
+            if (_state == 0) { _alpha = 0; _state = 1; StartFade(255, FadeInMs); }
+            else if (_state == 2) { _state = 1; StartFade(255, FadeInMs); }
+
+            Present(x, y, true);
+            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
-            InvalidateRect(_hwnd, null, 0);
-            UpdateWindow(_hwnd);
-            SetTimer(_hwnd, TimerId, HideMs, 0); // same id: restarts the countdown
+            SetTimer(_hwnd, HideTimerId, HideMs, 0); // same id: restarts the countdown
         }
         catch (Exception e) { Log.Write("Osd.Show: " + e.Message); }
         finally { if (prevCtx != 0) SetThreadDpiAwarenessContext(prevCtx); }
@@ -155,13 +152,15 @@ static unsafe class Osd
         try
         {
             if (_hwnd == 0) return;
-            KillTimer(_hwnd, TimerId);
+            KillTimer(_hwnd, HideTimerId);
+            KillTimer(_hwnd, FadeTimerId);
+            _state = 0; _alpha = 0;
             ShowWindow(_hwnd, SW_HIDE);
         }
         catch (Exception e) { Log.Write("Osd.Hide: " + e.Message); }
     }
 
-    /// <summary>Paints the same layout into a DIB on a neutral backdrop and writes a .png (or .bmp). 0 = ok.</summary>
+    /// <summary>Paints the same flyout over a flat backdrop and writes a .png (or .bmp). 0 = ok.</summary>
     public static int RenderToFile(string path, string text, int? percent, bool light, uint dpi)
     {
         nint dc = 0, bmp = 0, old = 0;
@@ -169,33 +168,26 @@ static unsafe class Osd
         {
             if (dpi == 0) dpi = 96;
             int pct = percent is int p ? Math.Clamp(p, 0, 100) : -1;
-            var theme = ThemeFor(light, DefaultAccent(), out _);
-            var m = Measure(dpi, text ?? "", pct >= 0);
-            int margin = Px(24, dpi), W = m.W + 2 * margin, H = m.H + 2 * margin;
+            var theme = ThemeFor(!light);
+            var m = Measure(dpi, text ?? "", pct >= 0, int.MaxValue / 2);
+            if (!Render(m, text ?? "", pct, theme, &dc, &bmp, &old, out var bits)) return 2;
 
-            dc = CreateCompatibleDC(0);
-            var bi = new BITMAPINFOHEADER { biSize = (uint)sizeof(BITMAPINFOHEADER), biWidth = W, biHeight = -H, biPlanes = 1, biBitCount = 32 };
-            void* bits;
-            bmp = CreateDIBSection(dc, &bi, 0, &bits, 0, 0);
-            if (bmp == 0) return 2;
-            old = SelectObject(dc, bmp);
-
-            // Backdrop: a flat "wallpaper" so the rounded flyout and its border are visible.
-            var back = CreateSolidBrush(light ? Rgb(0xB9, 0xCB, 0xDD) : Rgb(0x1A, 0x26, 0x33));
-            RECT all = new() { Left = 0, Top = 0, Right = W, Bottom = H };
-            FillRect(dc, &all, back); DeleteObject(back);
-
-            int r = Px(8, dpi);
-            GdipEnsure();
-            FillRound(dc, margin, margin, m.W, m.H, r, theme.Border);
-            FillRound(dc, margin + 1, margin + 1, m.W - 2, m.H - 2, r - 1, theme.Bg);
-            Draw(dc, margin, margin, m, text ?? "", pct, theme);
-            GdiFlush();
-
-            // BGRA (alpha untouched by GDI) -> opaque RGB rows.
-            var px = (byte*)bits;
+            int margin = Px(28, dpi), W = m.W + 2 * margin, H = m.H + 2 * margin;
+            int br = light ? 0xCF : 0x16, bg = light ? 0xD3 : 0x1A, bb = light ? 0xDB : 0x22;
             var rgb = new byte[W * H * 3];
-            for (int i = 0, j = 0; i < W * H; i++, j += 3) { rgb[j] = px[i * 4 + 2]; rgb[j + 1] = px[i * 4 + 1]; rgb[j + 2] = px[i * 4]; }
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                {
+                    int o = (y * W + x) * 3, r = br, g = bg, b = bb;
+                    int sx = x - margin, sy = y - margin;
+                    if (sx >= 0 && sy >= 0 && sx < m.W && sy < m.H)
+                    {
+                        byte* s = bits + (sy * m.W + sx) * 4;
+                        int ia = 255 - s[3];
+                        b = s[0] + (b * ia + 127) / 255; g = s[1] + (g * ia + 127) / 255; r = s[2] + (r * ia + 127) / 255;
+                    }
+                    rgb[o] = (byte)r; rgb[o + 1] = (byte)g; rgb[o + 2] = (byte)b;
+                }
             File.WriteAllBytes(path, path.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase) ? EncodeBmp(rgb, W, H) : EncodePng(rgb, W, H));
             return 0;
         }
@@ -231,9 +223,6 @@ static unsafe class Osd
                     cls, null, WS_POPUP, 0, 0, 10, 10, 0, 0, _hinst, 0);
             }
             if (_hwnd == 0) { Log.Write("Osd: CreateWindowEx failed"); _wndFailed = true; return false; }
-            SetLayeredWindowAttributes(_hwnd, 0, 245, LWA_ALPHA);
-            uint pref = 2; // DWMWCP_ROUND
-            DwmSetWindowAttribute(_hwnd, 33, &pref, 4);
             GdipEnsure();
             return true;
         }
@@ -251,10 +240,12 @@ static unsafe class Osd
                 case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
                 case WM_NCHITTEST: return HTTRANSPARENT;
                 case WM_TIMER:
-                    if ((nuint)wp == TimerId) Hide();
-                    return 0;
-                case WM_PAINT:
-                    PaintWindow(hwnd);
+                    if ((nuint)wp == HideTimerId)
+                    {
+                        KillTimer(hwnd, HideTimerId);
+                        if (_state == 1) { _state = 2; StartFade(0, FadeOutMs); }
+                    }
+                    else if ((nuint)wp == FadeTimerId) FadeTick();
                     return 0;
             }
         }
@@ -262,31 +253,41 @@ static unsafe class Osd
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
-    static void PaintWindow(nint hwnd)
+    static void StartFade(int to, int fullMs)
     {
-        PAINTSTRUCT ps;
-        var hdc = BeginPaint(hwnd, &ps);
-        nint mem = 0, bmp = 0, old = 0;
-        try
-        {
-            RECT rc; GetClientRect(hwnd, &rc);
-            int w = rc.Right, h = rc.Bottom;
-            if (w <= 0 || h <= 0) return;
-            mem = CreateCompatibleDC(hdc);
-            bmp = CreateCompatibleBitmap(hdc, w, h);
-            old = SelectObject(mem, bmp);
-            var br = CreateSolidBrush(_theme.Bg);
-            FillRect(mem, &rc, br); DeleteObject(br);
-            Draw(mem, 0, 0, _m, _text, _pct, _theme);
-            BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-        }
-        finally
-        {
-            if (old != 0) SelectObject(mem, old);
-            if (bmp != 0) DeleteObject(bmp);
-            if (mem != 0) DeleteDC(mem);
-            EndPaint(hwnd, &ps);
-        }
+        _fadeFrom = _alpha; _fadeTo = to;
+        _fadeMs = Math.Max(1, fullMs * Math.Abs(to - _alpha) / 255);
+        _fadeStart = Environment.TickCount64;
+        SetTimer(_hwnd, FadeTimerId, FadeTickMs, 0);
+    }
+
+    static void FadeTick()
+    {
+        long el = Environment.TickCount64 - _fadeStart;
+        bool done = el >= _fadeMs;
+        _alpha = done ? _fadeTo : _fadeFrom + (int)((_fadeTo - _fadeFrom) * el / _fadeMs);
+        if (done) KillTimer(_hwnd, FadeTimerId);
+        if (done && _state == 2) { _state = 0; _alpha = 0; ShowWindow(_hwnd, SW_HIDE); return; }
+        Present(0, 0, false);
+    }
+
+    /// <summary>Pushes the current bitmap with the current alpha to the window (and moves it when move is true).</summary>
+    static void Present(int x, int y, bool move)
+    {
+        if (_srcDc == 0) return;
+        POINT dst = new() { X = x, Y = y }, srcPt = default;
+        SIZE sz = new() { Cx = _w, Cy = _h };
+        BLENDFUNCTION bf = new() { Op = 0, Flags = 0, Alpha = (byte)Math.Clamp(_alpha, 0, 255), Format = 1 /*AC_SRC_ALPHA*/ };
+        UpdateLayeredWindow(_hwnd, 0, move ? &dst : null, &sz, _srcDc, &srcPt, 0, &bf, ULW_ALPHA);
+    }
+
+    static void ReleaseSource()
+    {
+        if (_srcDc == 0) return;
+        if (_srcOld != 0) SelectObject(_srcDc, _srcOld);
+        if (_srcBmp != 0) DeleteObject(_srcBmp);
+        DeleteDC(_srcDc);
+        _srcDc = _srcBmp = _srcOld = 0;
     }
 
     // ---- Layout and drawing ------------------------------------------------------------------------------------
@@ -297,15 +298,31 @@ static unsafe class Osd
     {
         if (Fonts.TryGetValue(dpi, out var f)) return f;
         int h = -(int)Math.Round(10.5 * dpi / 72.0);
-        f = MakeFont(h, "Segoe UI Variable Text");
-        if (!FaceIs(f, "Segoe UI Variable Text")) { DeleteObject(f); f = MakeFont(h, "Segoe UI"); }
+        f = MakeFont(h, "Segoe UI Variable Text", 600);
+        if (!FaceIs(f, "Segoe UI Variable Text")) { DeleteObject(f); f = MakeFont(h, "Segoe UI", 600); }
         Fonts[dpi] = f;
         return f;
     }
 
-    static nint MakeFont(int height, string face)
+    /// <summary>Icon font at 16 px (scaled), or 0 when neither Segoe Fluent Icons nor Segoe MDL2 Assets is installed.</summary>
+    static nint GlyphFontFor(uint dpi)
     {
-        fixed (char* p = face) return CreateFontW(height, 0, 0, 0, 600 /*FW_SEMIBOLD*/, 0, 0, 0, 1, 0, 0, 5 /*CLEARTYPE_QUALITY*/, 0, p);
+        if (GlyphFonts.TryGetValue(dpi, out var f)) return f;
+        int h = -Px(16, dpi);
+        f = MakeFont(h, "Segoe Fluent Icons", 400, 4);
+        if (!FaceIs(f, "Segoe Fluent Icons"))
+        {
+            DeleteObject(f);
+            f = MakeFont(h, "Segoe MDL2 Assets", 400, 4);
+            if (!FaceIs(f, "Segoe MDL2 Assets")) { DeleteObject(f); f = 0; }
+        }
+        GlyphFonts[dpi] = f;
+        return f;
+    }
+
+    static nint MakeFont(int height, string face, int weight, uint quality = 5)
+    {
+        fixed (char* p = face) return CreateFontW(height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, quality /*5 = CLEARTYPE, 4 = ANTIALIASED*/, 0, p);
     }
 
     static bool FaceIs(nint font, string face)
@@ -326,45 +343,137 @@ static unsafe class Osd
         return sz.Cx;
     }
 
-    static Metrics Measure(uint dpi, string text, bool hasPct)
+    static bool Has(string t, string prefix) => t.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    static bool Has2(string t, string part) => t.Contains(part, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Segoe icon code point for the text (generic glyph when nothing matches).</summary>
+    static char GlyphFor(string t)
+    {
+        if (Has(t, "Mic")) return Has2(t, "mute") || Has2(t, "off") ? '' : '';
+        if (Has(t, "Muted")) return '';
+        if (Has(t, "Volume") || Has(t, "Output")) return '';
+        if (Has2(t, "portrait") || Has2(t, "landscape") || Has2(t, "rotat")) return '';
+        if (Has(t, "Screen") || Has(t, "Extend") || Has(t, "Duplicate")) return '';
+        if (Has(t, "Next")) return '';
+        if (Has(t, "Prev")) return '';
+        if (Has(t, "Pause")) return '';
+        if (Has(t, "Play")) return '';
+        return '';
+    }
+
+    static Metrics Measure(uint dpi, string text, bool hasPct, int maxW)
     {
         var dc = CreateCompatibleDC(0);
         var old = SelectObject(dc, FontFor(dpi));
         int tw = TextWidth(dc, text), nw = hasPct ? TextWidth(dc, "100") : 0;
         SelectObject(dc, old); DeleteDC(dc);
-        int pad = Px(16, dpi);
-        int need = pad * 2 + tw + (hasPct ? nw + Px(16, dpi) : 0);
-        return new Metrics { W = Math.Max(Px(260, dpi), need), H = Px(56, dpi), NumW = nw, Dpi = dpi };
+        int pad = Px(22, dpi), gap = Px(16, dpi);
+        int gb = GlyphFontFor(dpi) != 0 ? Px(20, dpi) + Px(10, dpi) : 0;
+        int need = pad * 2 + gb + tw + (hasPct ? nw + gap : 0);
+        int w = Math.Min(Math.Max(Px(236, dpi), need), maxW);
+        return new Metrics { W = w, H = Px(52, dpi), NumW = nw, TextW = tw, Pad = pad, GlyphBox = gb, Gap = gap, Dpi = dpi };
     }
 
-    /// <summary>Paints text (and bar) into dc with the flyout's top-left at (ox, oy). Background is already filled.</summary>
-    static void Draw(nint dc, int ox, int oy, in Metrics m, string text, int pct, in Theme t)
+    /// <summary>
+    /// Renders the flyout into a new top-down 32-bit DIB (premultiplied alpha: the anti-aliased pill is the alpha mask).
+    /// The caller owns dc/bmp/old and releases them.
+    /// </summary>
+    static bool Render(in Metrics m, string text, int pct, in Theme t, nint* pdc, nint* pbmp, nint* pold, out byte* bits)
+    {
+        bits = null;
+        GdipEnsure();
+        uint dpi = m.Dpi;
+        int W = m.W, H = m.H;
+        var dc = CreateCompatibleDC(0);
+        var bi = new BITMAPINFOHEADER { biSize = (uint)sizeof(BITMAPINFOHEADER), biWidth = W, biHeight = -H, biPlanes = 1, biBitCount = 32 };
+        void* pv;
+        var bmp = CreateDIBSection(dc, &bi, 0, &pv, 0, 0);
+        if (bmp == 0) { DeleteDC(dc); return false; }
+        var old = SelectObject(dc, bmp);
+        *pdc = dc; *pbmp = bmp; *pold = old;
+        bits = (byte*)pv;
+        var px = bits;
+        float r = H / 2f;
+
+        // Pass 1: coverage mask (white pill on black), kept as the alpha channel.
+        Fill(dc, 0, 0, W, H, 0);
+        FillRound(dc, 0, 0, W, H, r, 0xFFFFFF);
+        GdiFlush();
+        var cov = new byte[W * H];
+        for (int i = 0; i < cov.Length; i++) cov[i] = px[i * 4];
+
+        // Pass 2: border colour everywhere, background inset by 1 px, then content.
+        Fill(dc, 0, 0, W, H, t.Border);
+        int bw = Math.Max(1, Px(1, dpi));
+        FillRound(dc, bw, bw, W - 2 * bw, H - 2 * bw, r - bw, t.Bg);
+        Draw(dc, m, text, pct, t);
+        GdiFlush();
+
+        for (int i = 0; i < cov.Length; i++)
+        {
+            int a = cov[i], o = i * 4;
+            px[o] = (byte)((px[o] * a + 127) / 255);
+            px[o + 1] = (byte)((px[o + 1] * a + 127) / 255);
+            px[o + 2] = (byte)((px[o + 2] * a + 127) / 255);
+            px[o + 3] = (byte)a;
+        }
+        return true;
+    }
+
+    static void Fill(nint dc, int x, int y, int w, int h, uint color)
+    {
+        var br = CreateSolidBrush(color);
+        RECT rc = new() { Left = x, Top = y, Right = x + w, Bottom = y + h };
+        FillRect(dc, &rc, br); DeleteObject(br);
+    }
+
+    static void DrawStr(nint dc, string s, RECT rc, uint fmt)
+    {
+        if (s.Length == 0) return;
+        fixed (char* p = s) DrawTextW(dc, p, s.Length, &rc, fmt | DT_SINGLELINE | DT_NOPREFIX);
+    }
+
+    /// <summary>Paints glyph, text, number and bar into dc (background already filled).</summary>
+    static void Draw(nint dc, in Metrics m, string text, int pct, in Theme t)
     {
         uint dpi = m.Dpi;
-        int pad = Px(16, dpi);
         bool bar = pct >= 0;
-        int rowTop = bar ? Px(12, dpi) : 0, rowH = bar ? Px(20, dpi) : m.H;
+        int pad = m.Pad;
+        // Row holding glyph + text + number. With a bar the row sits above it; without, it is centred in the pill.
+        int rowTop = bar ? Px(9, dpi) : 0, rowH = bar ? Px(21, dpi) : m.H;
+        int nudge = Px(0, dpi); // optical vertical correction for Segoe text
 
-        var old = SelectObject(dc, FontFor(dpi));
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, t.Fg);
+        int left = pad;
+        var gf = m.GlyphBox != 0 ? GlyphFontFor(dpi) : 0;
+        if (gf != 0)
+        {
+            var old = SelectObject(dc, gf);
+            SetTextColor(dc, t.Fg);
+            char g = GlyphFor(text);
+            DrawStr(dc, g.ToString(), new RECT { Left = left, Top = rowTop + Px(1, dpi), Right = left + Px(20, dpi), Bottom = rowTop + rowH + Px(1, dpi) }, DT_CENTER | DT_VCENTER);
+            SelectObject(dc, old);
+            left += m.GlyphBox;
+        }
+
+        var fo = SelectObject(dc, FontFor(dpi));
+        int right = m.W - pad;
         if (bar)
         {
-            var num = pct.ToString();
-            RECT nr = new() { Left = ox + m.W - pad - m.NumW, Top = oy + rowTop, Right = ox + m.W - pad, Bottom = oy + rowTop + rowH };
-            fixed (char* p = num) DrawTextW(dc, p, num.Length, &nr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SetTextColor(dc, t.Dim);
+            DrawStr(dc, pct.ToString(), new RECT { Left = right - m.NumW, Top = rowTop + nudge, Right = right, Bottom = rowTop + rowH + nudge }, DT_RIGHT | DT_VCENTER);
         }
-        RECT tr = new() { Left = ox + pad, Top = oy + rowTop, Right = ox + m.W - pad - (bar ? m.NumW + Px(16, dpi) : 0), Bottom = oy + rowTop + rowH };
-        fixed (char* p = text) DrawTextW(dc, p, text.Length, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-        SelectObject(dc, old);
+        SetTextColor(dc, t.Fg);
+        DrawStr(dc, text, new RECT { Left = left, Top = rowTop + nudge, Right = right - (bar ? m.NumW + m.Gap : 0), Bottom = rowTop + rowH + nudge }, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        SelectObject(dc, fo);
 
         if (bar)
         {
-            int bh = Math.Max(Px(4, dpi), 2), bx = ox + pad, bw = m.W - 2 * pad, by = oy + Px(40, dpi);
-            FillRound(dc, bx, by, bw, bh, bh / 2f, t.Track);
+            int bh = Math.Max(Px(4, dpi), 2), bx = pad, bwid = m.W - 2 * pad, by = Px(35, dpi);
+            FillRound(dc, bx, by, bwid, bh, bh / 2f, t.Track);
             if (pct > 0)
             {
-                int fw = Math.Max((int)Math.Round(bw * pct / 100.0), bh);
+                int fw = Math.Max((int)Math.Round(bwid * pct / 100.0), bh);
                 FillRound(dc, bx, by, fw, bh, bh / 2f, t.Fill);
             }
         }
@@ -406,11 +515,9 @@ static unsafe class Osd
         }
     }
 
-    // ---- Theme -------------------------------------------------------------------------------------------------
+    // ---- Theme (neutral monochrome, no accent) -----------------------------------------------------------------
 
     static uint Rgb(int r, int g, int b) => (uint)(r | (g << 8) | (b << 16));
-
-    static uint DefaultAccent() => Rgb(0x60, 0xCD, 0xFF);
 
     static bool AppsUseLightTheme()
     {
@@ -426,30 +533,10 @@ static unsafe class Osd
         return false;
     }
 
-    static uint SystemAccent()
-    {
-        uint c; int opaque;
-        if (DwmGetColorizationColor(&c, &opaque) != 0) return DefaultAccent();
-        return Rgb((int)((c >> 16) & 0xFF), (int)((c >> 8) & 0xFF), (int)(c & 0xFF));
-    }
-
-    static Theme ReadTheme(out bool light)
-    {
-        light = AppsUseLightTheme();
-        return ThemeFor(light, SystemAccent(), out _);
-    }
-
-    static Theme ThemeFor(bool light, uint accent, out bool l)
-    {
-        l = light;
-        int r = (int)(accent & 0xFF), g = (int)((accent >> 8) & 0xFF), b = (int)((accent >> 16) & 0xFF);
-        // On dark, a very dark accent vanishes against the track: lift it towards white.
-        if (!light && (r * 299 + g * 587 + b * 114) / 1000 < 110) { r += (255 - r) * 4 / 10; g += (255 - g) * 4 / 10; b += (255 - b) * 4 / 10; }
-        uint fill = Rgb(r, g, b);
-        return light
-            ? new Theme { Bg = Rgb(0xF3, 0xF3, 0xF3), Fg = Rgb(0x1A, 0x1A, 0x1A), Track = Rgb(0xD0, 0xD0, 0xD0), Fill = fill, Border = Rgb(0xD6, 0xD6, 0xD6) }
-            : new Theme { Bg = Rgb(0x20, 0x20, 0x20), Fg = Rgb(0xFF, 0xFF, 0xFF), Track = Rgb(0x3A, 0x3A, 0x3A), Fill = fill, Border = Rgb(0x3C, 0x3C, 0x3C) };
-    }
+    // Translucent border/track colours are pre-blended over the background (the pill itself is opaque).
+    static Theme ThemeFor(bool dark) => dark
+        ? new Theme { Bg = Rgb(0x1F, 0x1F, 0x1F), Border = Rgb(0x31, 0x31, 0x31), Fg = Rgb(0xF5, 0xF5, 0xF5), Dim = Rgb(0xA3, 0xA3, 0xA3), Track = Rgb(0x3A, 0x3A, 0x3A), Fill = Rgb(0xF5, 0xF5, 0xF5) }
+        : new Theme { Bg = Rgb(0xFA, 0xFA, 0xFA), Border = Rgb(0xE6, 0xE6, 0xE6), Fg = Rgb(0x17, 0x17, 0x17), Dim = Rgb(0x73, 0x73, 0x73), Track = Rgb(0xE1, 0xE1, 0xE1), Fill = Rgb(0x17, 0x17, 0x17) };
 
     // ---- Image encoders (BMP and a dependency-free PNG with stored deflate blocks) -----------------------------
 

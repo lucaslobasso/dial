@@ -19,7 +19,7 @@ tray app and one settings page.
 
 ![OSD](docs/osd.png)
 
-- **Settings page** at `http://127.0.0.1:7350/` (left-click the tray icon). Press a key on the pad and it is selected on the page. Every action has a Test button.
+- **Settings page** at `http://127.0.0.1:7350/` (double-click the tray icon; right-click for the menu). Press a key on the pad and it is selected on the page. Every action has a Test button.
 
 Native AOT, raw Win32, about 3 MB, no runtime. It idles at 0% CPU and wakes only on a key press or a config change.
 

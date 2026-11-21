@@ -94,9 +94,11 @@ static unsafe class Program
                 case Engine.WM_FEEDBACK: Engine.OnFeedback(); ScheduleTrim(); return 0;
                 case WM_TIMER: OnTimer((nuint)w); return 0;
                 case WM_TRAY:
+                    // NOTIFYICON_VERSION_4 sends both the mouse message and NIN_SELECT / WM_CONTEXTMENU for one click,
+                    // so react to exactly one of each: double-click opens the settings, right-click the menu.
                     uint ev = (uint)(l & 0xFFFF);
-                    if (ev is WM_LBUTTONUP or NIN_SELECT or NIN_KEYSELECT) OpenSettings();
-                    else if (ev is WM_RBUTTONUP or WM_CONTEXTMENU) ShowMenu();
+                    if (ev is WM_LBUTTONDBLCLK or NIN_KEYSELECT) OpenSettings();
+                    else if (ev == WM_CONTEXTMENU) ShowMenu();
                     return 0;
                 case WM_POWERBROADCAST:
                     if ((uint)w == PBT_APMRESUMEAUTOMATIC) { Engine.Reset(); Input.Start(Hwnd); }
@@ -194,7 +196,15 @@ static unsafe class Program
         }
     }
 
-    static void OpenSettings() => ShellExecuteW(0, null, Server.Url, null, null, 1);
+    static long lastOpen = -10_000;
+
+    /// <summary>Opens the settings page; ignores repeats within 1.5 s so one gesture never opens two tabs.</summary>
+    static void OpenSettings()
+    {
+        if (Environment.TickCount64 - lastOpen < 1500) return;
+        lastOpen = Environment.TickCount64;
+        ShellExecuteW(0, null, Server.Url, null, null, 1);
+    }
 
     static void Shutdown()
     {
