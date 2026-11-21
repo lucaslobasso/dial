@@ -5,7 +5,8 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
 4 layers x 8 positions, knob = matrix positions 5/6, no encoder map).
 
 ## Layout
-- `Program.cs` tray + message loop + CLI (`--pad ...`, `--settings`); `Input.cs` hook / raw input; `Engine.cs` gestures,
+- `Program.cs` tray + message loop + CLI (`--pad ...`, `--settings`, `--lock on|off|toggle|status` = POST/GET
+  `/api/lock` on the running copy, exit 0 if it answered else 1); `Input.cs` hook / raw input; `Engine.cs` gestures,
   profiles, worker thread (MTA) for actions; `Config.cs` model + defaults + source-gen JSON.
 - Modules: `Audio.cs` (Core Audio + IPolicyConfig), `Display.cs` (SetDisplayConfig, ChangeDisplaySettingsEx),
   `Send.cs` (SendInput, ShellExecuteEx), `Osd.cs` (flyout, GDI+), `Pad.cs` (VIA raw HID), `Server.cs` + `web/index.html`
@@ -14,11 +15,16 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
 ## Build / test
 - `dotnet publish src/Dial.csproj -c Release -o out`; `.\install.ps1` installs + Run key + Start menu shortcut.
 - `DIAL_DIR=<folder>` isolates config/log (own mutex, may run next to the installed copy; set another `port`).
-- `DIAL_DEBUG=1` logs key edges and fires; `DIAL_ACCEPT_INJECTED=1` lets SendInput F13-F24 drive the engine (tests);
+- `DIAL_DEBUG=1` logs key edges, fires and key-lock blocks/injections; `DIAL_ACCEPT_INJECTED=1` lets SendInput
+  F13-F24 drive the engine and makes unmarked injected keys count as physical for the key lock (tests);
   `DIAL_DISPLAY_DRYRUN=1` validates display changes without applying.
 
 ## Gotchas
 - A WH_KEYBOARD_LL hook that blocks a key also suppresses its raw input (tested), so swallow (hook) and device
   filtering (raw input) are exclusive modes.
+- Key lock (Input.cs, for Game mode): in memory only on purpose (a restart unlocks). The hook is installed while
+  locked even with `swallow: false` and never blocks F13-F24, so raw input still sees the pad. Ctrl+Esc injects
+  Ctrl up + Alt down + Tab (Ctrl+Alt+Tab would be the sticky switcher), swallows Ctrl repeats, and Ctrl up / unlock /
+  exit / resume inject Alt up. Injections carry `Send.Marker` so the hook lets them through.
 - Pad writes go through the raw keymap buffer (0x12/0x13) by position; row/col are unknown. Always back up first.
 - Defender ML flagged the fresh unsigned exe as Behavior:Win32/Persistence.A!ml right after install set the Run key.
