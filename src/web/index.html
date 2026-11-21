@@ -5,11 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Dial</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='16' fill='%231f1f1f'/><circle cx='16' cy='16' r='9.6' fill='none' stroke='%23fff' stroke-width='2.2'/><path d='M16 9.6V13.6' stroke='%23fff' stroke-width='2.2' stroke-linecap='round'/></svg>">
 <script>
 // Dev aid: ?theme=light|dark forces a theme (otherwise the system theme wins).
 (function () { var t = new URLSearchParams(location.search).get("theme"); if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t); })();
 </script>
 <style>
+@font-face { font-family: "Fira Code"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/FiraCode-400.woff2") format("woff2"); }
+@font-face { font-family: "Fira Code"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/FiraCode-500.woff2") format("woff2"); }
+@font-face { font-family: "Fira Code"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/FiraCode-600.woff2") format("woff2"); }
 /* Neutral monochrome tokens. light-dark() follows color-scheme, which follows the system unless data-theme pins it. */
 :root {
   color-scheme: light dark;
@@ -47,8 +51,8 @@
   --cap-hi: light-dark(#ffffff, rgba(255,255,255,.06));
   --knurl-a: light-dark(#d6d6db, #2a2a2e);
   --knurl-b: light-dark(#e2e2e6, #202023);
-  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --mono: ui-monospace, "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+  --font: "Fira Code", ui-monospace, Consolas, monospace;
+  --mono: "Fira Code", ui-monospace, Consolas, monospace;
   --ease: cubic-bezier(.2,.7,.2,1);
 }
 :root[data-theme="light"] { color-scheme: light; }
@@ -56,10 +60,12 @@
 
 * { box-sizing: border-box; }
 html { background: var(--bg); }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 400 13px/1.5 var(--font); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 13px/1.5 var(--font); font-feature-settings: "calt" 1, "liga" 1; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
-kbd, .mono { font-family: var(--mono); font-variant-ligatures: none; }
+kbd, .mono { font-family: var(--mono); }
+/* text typed or read literally (key names, paths, shortcuts, versions, URLs) never gets ligatures */
+input, textarea, select, kbd, .mono, .kid, .no-liga { font-variant-ligatures: none; font-feature-settings: "calt" 0, "liga" 0; }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .ic { width: 16px; height: 16px; flex: none; display: block; }
