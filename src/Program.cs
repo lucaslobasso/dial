@@ -112,7 +112,10 @@ static unsafe class Program
                 case 0x7E /* WM_DISPLAYCHANGE */:
                 case 0x2E0 /* WM_DPICHANGED */: RefreshTrayIcon(); break;
                 case 0x1A /* WM_SETTINGCHANGE */:
-                    if (l != 0 && new string((char*)l) == "ImmersiveColorSet") { RefreshTrayIcon(); ApplyMenuTheme(Hwnd); } // theme switched
+                    if (l != 0 && new string((char*)l) == "ImmersiveColorSet") { RefreshTrayIcon(); ApplyMenuTheme(Hwnd); Accent.Refresh(); } // theme or accent switched
+                    break;
+                case 0x320 /* WM_DWMCOLORIZATIONCOLORCHANGED */:
+                    Accent.Refresh();
                     break;
                 default:
                     if (msg == wmTaskbarCreated && msg != 0) AddTray(); // Explorer restarted
@@ -132,7 +135,11 @@ static unsafe class Program
             case T_DEBOUNCE:
                 KillTimer(Hwnd, T_DEBOUNCE);
                 bool swallow = Settings.Current.Swallow;
-                if (Settings.Load() && Settings.Current.Swallow != swallow) Input.Start(Hwnd);
+                if (Settings.Load())
+                {
+                    if (Settings.Current.Swallow != swallow) Input.Start(Hwnd);
+                    Accent.Refresh();
+                }
                 break;
             case T_WATCHDOG: Input.Start(Hwnd); break; // Windows silently drops a hook that once timed out
             case T_TRIM:

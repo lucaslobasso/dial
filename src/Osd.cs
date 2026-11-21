@@ -1,5 +1,5 @@
 // Osd: a small Windows 11-style flyout (glyph + text + optional progress bar) at the bottom centre of the cursor's
-// monitor. Neutral monochrome (violet accent on the volume bar only), Fira Code text, follows the system app theme.
+// monitor. Neutral monochrome (accent on the volume bar only), Fira Code text, follows the system app theme.
 // Rendered into a premultiplied 32-bit DIB and shown with UpdateLayeredWindow (per-pixel alpha = anti-aliased rounded
 // panel at ~88% opacity with opaque content, constant alpha = fade). No blur on purpose (no DWM backdrop). All calls on
 // the UI thread. Never takes focus, never blocks clicks.
@@ -96,11 +96,30 @@ static unsafe class Osd
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipAddPathArc(nint path, float x, float y, float w, float h, float start, float sweep);
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipClosePathFigure(nint path);
     [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipFillPath(nint g, nint brush, nint path);
+    // GDI+ text (light theme)
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipNewPrivateFontCollection(nint* coll);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipDeletePrivateFontCollection(nint* coll);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipPrivateAddMemoryFont(nint coll, void* mem, int len);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipCreateFontFamilyFromName(char* name, nint coll, nint* family);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipDeleteFontFamily(nint family);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipCreateFont(nint family, float emSize, int style, int unit, nint* font);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipDeleteFont(nint font);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipStringFormatGetGenericTypographic(nint* fmt);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipCloneStringFormat(nint fmt, nint* clone);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipDeleteStringFormat(nint fmt);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipSetStringFormatFlags(nint fmt, int flags);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipSetStringFormatTrimming(nint fmt, int trimming);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipSetStringFormatAlign(nint fmt, int align);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipSetStringFormatLineAlign(nint fmt, int align);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipSetTextRenderingHint(nint g, int hint);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipDrawString(nint g, char* s, int len, nint font, RectF* rect, nint fmt, nint brush);
+    [DllImport("gdiplus.dll", ExactSpelling = true)] static extern int GdipMeasureString(nint g, char* s, int len, nint font, RectF* rect, nint fmt, RectF* box, int* chars, int* lines);
 
     // ---- State -------------------------------------------------------------------------------------------------
 
-    struct Theme { public uint Bg, Border, Fg, Dim, Track, Fill; public int BorderAlpha; }
-    struct Metrics { public int W, H, NumW, TextW, Pad, GlyphBox, Gap; public uint Dpi; }
+    struct Theme { public uint Bg, Border, Fg, Dim, Track, Fill; public int BorderAlpha; public bool Light; }
+    struct Metrics { public int W, H, NumW, TextW, Pad, GlyphBox, Gap; public uint Dpi; public bool Gp, Light; }
+    [StructLayout(LayoutKind.Sequential)] struct RectF { public float X, Y, W, H; }
 
     // Window state: 0 hidden, 1 shown/fading in, 2 fading out.
     static nint _hwnd, _hinst, _srcDc, _srcBmp, _srcOld;
@@ -130,7 +149,7 @@ static unsafe class Osd
             if (GetDpiForMonitor(mon, 0, &dpi, &dy) != 0 || dpi == 0) dpi = 96;
 
             int workW = mi.rcWork.Right - mi.rcWork.Left;
-            var m = Measure(dpi, text, pct >= 0, workW - Px(24, dpi));
+            var m = Measure(dpi, text, pct >= 0, workW - Px(24, dpi), theme.Light);
             ReleaseSource();
             nint dc, bmp, old;
             if (!Render(m, text, pct, theme, &dc, &bmp, &old, out _)) return;
@@ -174,7 +193,7 @@ static unsafe class Osd
             if (dpi == 0) dpi = 96;
             int pct = percent is int p ? Math.Clamp(p, 0, 100) : -1;
             var theme = ThemeFor(!light);
-            var m = Measure(dpi, text ?? "", pct >= 0, int.MaxValue / 2);
+            var m = Measure(dpi, text ?? "", pct >= 0, int.MaxValue / 2, light);
             if (!Render(m, text ?? "", pct, theme, &dc, &bmp, &old, out var bits)) return 2;
 
             int margin = Px(28, dpi), W = m.W + 2 * margin, H = m.H + 2 * margin;
@@ -299,61 +318,169 @@ static unsafe class Osd
 
     static int Px(int v96, uint dpi) => (int)Math.Round(v96 * dpi / 96.0);
 
-    // Text font: Fira Code (the settings page font), embedded and loaded privately; an installed Fira Code also
-    // matches; else Segoe UI Variable as before. GDI groups families by the legacy name, so the face is "Fira Code
-    // Medium" (asking "Fira Code" at weight 500 snaps to Regular/Bold). DrawText applies no ligatures.
-    const string FiraRes = "FiraCode-500.ttf", FiraFace = "Fira Code Medium";
-    const int FiraWeight = 500;
-    static nint _fontMem;
+    // Text fonts: Fira Code 6.2 (the settings page font), hinted, subset, renamed to unique families so an installed Fira
+    // Code (e.g. the variable font, which also exposes "Fira Code Medium") can't shadow them. Registered for this
+    // process only: AddFontMemResourceEx for GDI, a GDI+ private collection for GDI+ (it can't see the former).
+    // Dark theme: GDI DrawText, Medium 500. Light theme: GDI+ DrawString with AntiAliasGridFit, Retina 450 (dark text
+    // on a light panel reads heavy with GDI). Neither applies ligatures. Fallbacks: GDI with the same face, an
+    // installed "Fira Code Medium", then Segoe UI Variable.
+    const string DarkRes = "DialFiraCode-Medium.ttf", DarkFace = "Dial Fira Code Medium";
+    const string LightRes = "DialFiraCode-Retina.ttf", LightFace = "Dial Fira Code Retina";
+    const int DarkWeight = 500, LightWeight = 450;
+    const double FiraPt = 10;
+    static readonly List<nint> _fontMems = new();
+    static nint _gpColl, _gpFamily, _gpNear, _gpFar;
+    static void* _gpMem;
     static bool _fontTried;
+    static readonly Dictionary<uint, nint> LightFonts = new(), GpFonts = new();
 
-    static nint FontFor(uint dpi)
+    static double EmPx(uint dpi) => FiraPt * dpi / 72.0;
+
+    /// <summary>GDI text font (dark theme, or light when GDI+ is unavailable).</summary>
+    static nint FontFor(uint dpi, bool light = false)
     {
-        if (Fonts.TryGetValue(dpi, out var f)) return f;
-        LoadFont();
+        var cache = light ? LightFonts : Fonts;
+        if (cache.TryGetValue(dpi, out var f)) return f;
+        LoadFonts();
         // grayscale anti-aliasing (not ClearType): the text is drawn over a translucent panel with its own alpha
-        f = MakeFont(-(int)Math.Round(FiraPt * dpi / 72.0), FiraFace, FiraWeight, 4);
-        if (!FaceIs(f, FiraFace))
+        string face = light ? LightFace : DarkFace;
+        int em = -(int)Math.Round(EmPx(dpi));
+        f = MakeFont(em, face, light ? LightWeight : DarkWeight, 4);
+        if (!FaceIs(f, face)) { DeleteObject(f); face = "Fira Code Medium"; f = MakeFont(em, face, 500, 4); }
+        if (!FaceIs(f, face))
         {
             DeleteObject(f);
             int h = -(int)Math.Round(10.5 * dpi / 72.0);
             f = MakeFont(h, "Segoe UI Variable Text", 600, 4);
             if (!FaceIs(f, "Segoe UI Variable Text")) { DeleteObject(f); f = MakeFont(h, "Segoe UI", 600, 4); }
         }
-        Fonts[dpi] = f;
+        cache[dpi] = f;
         return f;
     }
 
-    const double FiraPt = 10;
+    /// <summary>GDI+ text font for the light theme at this DPI, or 0 (then the GDI path is used).</summary>
+    static nint GpFontFor(uint dpi)
+    {
+        if (GpFonts.TryGetValue(dpi, out var f)) return f;
+        LoadFonts();
+        f = 0;
+        if (_gpFamily != 0 && GdipCreateFont(_gpFamily, (float)EmPx(dpi), 0, 2 /* UnitPixel */, &f) != 0) f = 0;
+        GpFonts[dpi] = f;
+        return f;
+    }
 
-    /// <summary>Registers the embedded Fira Code for this process only (no install). Failure = fallback fonts.</summary>
-    static void LoadFont()
+    static byte[]? Resource(string name)
+    {
+        using var s = typeof(Osd).Assembly.GetManifestResourceStream(name);
+        if (s is null) { Log.Write("Osd: font resource missing: " + name); return null; }
+        var data = new byte[s.Length];
+        s.ReadExactly(data);
+        return data;
+    }
+
+    /// <summary>Registers the embedded fonts for this process only (no install). Failures = fallback fonts.</summary>
+    static void LoadFonts()
     {
         if (_fontTried) return;
         _fontTried = true;
+        GdipEnsure();
         try
         {
-            using var s = typeof(Osd).Assembly.GetManifestResourceStream(FiraRes);
-            if (s is null) { Log.Write("Osd: font resource missing"); return; }
-            var data = new byte[s.Length];
-            s.ReadExactly(data);
-            uint n;
-            fixed (byte* p = data) _fontMem = AddFontMemResourceEx(p, (uint)data.Length, 0, &n);
-            if (_fontMem == 0) Log.Write("Osd: AddFontMemResourceEx failed");
+            foreach (var name in new[] { DarkRes, LightRes })
+            {
+                var data = Resource(name);
+                if (data is null) continue;
+                uint n; nint h;
+                fixed (byte* p = data) h = AddFontMemResourceEx(p, (uint)data.Length, 0, &n);
+                if (h != 0) _fontMems.Add(h); else Log.Write("Osd: AddFontMemResourceEx failed: " + name);
+                if (name == LightRes && _gdipReady) LoadGpFont(data);
+            }
         }
-        catch (Exception e) { Log.Write("Osd.LoadFont: " + e.Message); }
+        catch (Exception e) { Log.Write("Osd.LoadFonts: " + e.Message); }
     }
 
-    /// <summary>On exit: drops the cached fonts and the private Fira Code registration.</summary>
+    static void LoadGpFont(byte[] data)
+    {
+        // GDI+ keeps reading the memory: hand it a native copy that lives until Shutdown
+        _gpMem = NativeMemory.Alloc((nuint)data.Length);
+        data.AsSpan().CopyTo(new Span<byte>(_gpMem, data.Length));
+        nint coll, fam, gen, near, far;
+        if (GdipNewPrivateFontCollection(&coll) != 0) { Log.Write("Osd: GDI+ collection failed"); return; }
+        _gpColl = coll;
+        int rc = GdipPrivateAddMemoryFont(coll, _gpMem, data.Length);
+        fixed (char* fn = LightFace) if (rc == 0) rc = GdipCreateFontFamilyFromName(fn, coll, &fam); else fam = 0;
+        if (rc != 0) { Log.Write($"Osd: GDI+ font load failed ({rc})"); return; }
+        if (GdipStringFormatGetGenericTypographic(&gen) != 0 || GdipCloneStringFormat(gen, &near) != 0 || GdipCloneStringFormat(gen, &far) != 0)
+        { GdipDeleteFontFamily(fam); return; }
+        foreach (var sf in new[] { near, far })
+        {
+            GdipSetStringFormatFlags(sf, 0x1000 /* NoWrap */);
+            GdipSetStringFormatTrimming(sf, 3 /* EllipsisCharacter */);
+            GdipSetStringFormatLineAlign(sf, 1 /* Center */);
+        }
+        GdipSetStringFormatAlign(near, 0); GdipSetStringFormatAlign(far, 2);
+        _gpFamily = fam; _gpNear = near; _gpFar = far;
+    }
+
+    /// <summary>On exit: drops the cached fonts and the private registrations.</summary>
     public static void Shutdown()
     {
         try
         {
             foreach (var f in Fonts.Values) DeleteObject(f);
-            Fonts.Clear();
-            if (_fontMem != 0) { RemoveFontMemResourceEx(_fontMem); _fontMem = 0; }
+            foreach (var f in LightFonts.Values) DeleteObject(f);
+            foreach (var f in GpFonts.Values) if (f != 0) GdipDeleteFont(f);
+            Fonts.Clear(); LightFonts.Clear(); GpFonts.Clear();
+            if (_gpNear != 0) GdipDeleteStringFormat(_gpNear);
+            if (_gpFar != 0) GdipDeleteStringFormat(_gpFar);
+            if (_gpFamily != 0) GdipDeleteFontFamily(_gpFamily);
+            if (_gpColl != 0) { var c = _gpColl; GdipDeletePrivateFontCollection(&c); }
+            _gpNear = _gpFar = _gpFamily = _gpColl = 0;
+            if (_gpMem != null) { NativeMemory.Free(_gpMem); _gpMem = null; }
+            foreach (var h in _fontMems) RemoveFontMemResourceEx(h);
+            _fontMems.Clear();
         }
         catch { }
+    }
+
+    /// <summary>True when this theme's text goes through GDI+ (light theme, GDI+ font loaded).</summary>
+    static bool UseGp(bool light, uint dpi) => light && GpFontFor(dpi) != 0 && _gpNear != 0;
+
+    static int GpTextWidth(uint dpi, string s)
+    {
+        if (s.Length == 0) return 0;
+        nint dc = CreateCompatibleDC(0), g = 0;
+        try
+        {
+            if (GdipCreateFromHDC(dc, &g) != 0) return 0;
+            GdipSetTextRenderingHint(g, 3 /* AntiAliasGridFit */);
+            RectF layout = new() { W = 100000, H = 1000 }, box;
+            int cp, lines;
+            fixed (char* p = s) GdipMeasureString(g, p, s.Length, GpFontFor(dpi), &layout, _gpNear, &box, &cp, &lines);
+            return (int)Math.Ceiling(box.W);
+        }
+        finally { if (g != 0) GdipDeleteGraphics(g); DeleteDC(dc); }
+    }
+
+    /// <summary>GDI+ string in a box (vertically centred, ellipsis when it doesn't fit), AntiAliasGridFit.</summary>
+    static void GpDrawStr(nint dc, uint dpi, string s, RECT rc, bool far, uint colorRef)
+    {
+        if (s.Length == 0) return;
+        nint g = 0, brush = 0;
+        try
+        {
+            if (GdipCreateFromHDC(dc, &g) != 0) return;
+            GdipSetTextRenderingHint(g, 3 /* AntiAliasGridFit */);
+            uint argb = 0xFF000000 | ((colorRef & 0xFF) << 16) | (colorRef & 0xFF00) | ((colorRef >> 16) & 0xFF);
+            GdipCreateSolidFill(argb, &brush);
+            RectF box = new() { X = rc.Left, Y = rc.Top, W = rc.Right - rc.Left, H = rc.Bottom - rc.Top };
+            fixed (char* p = s) GdipDrawString(g, p, s.Length, GpFontFor(dpi), &box, far ? _gpFar : _gpNear, brush);
+        }
+        finally
+        {
+            if (brush != 0) GdipDeleteBrush(brush);
+            if (g != 0) GdipDeleteGraphics(g);
+        }
     }
 
     /// <summary>Icon font at 16 px (scaled), or 0 when neither Segoe Fluent Icons nor Segoe MDL2 Assets is installed.</summary>
@@ -415,18 +542,25 @@ static unsafe class Osd
         return '';
     }
 
-    static Metrics Measure(uint dpi, string text, bool hasPct, int maxW)
+    static Metrics Measure(uint dpi, string text, bool hasPct, int maxW, bool light)
     {
-        var dc = CreateCompatibleDC(0);
-        var old = SelectObject(dc, FontFor(dpi));
-        int tw = TextWidth(dc, text), nw = hasPct ? TextWidth(dc, "100") : 0;
-        SelectObject(dc, old); DeleteDC(dc);
+        GdipEnsure();
+        bool gp = UseGp(light, dpi);
+        int tw, nw;
+        if (gp) { tw = GpTextWidth(dpi, text); nw = hasPct ? GpTextWidth(dpi, "100") : 0; }
+        else
+        {
+            var dc = CreateCompatibleDC(0);
+            var old = SelectObject(dc, FontFor(dpi, light));
+            tw = TextWidth(dc, text); nw = hasPct ? TextWidth(dc, "100") : 0;
+            SelectObject(dc, old); DeleteDC(dc);
+        }
         int pad = Px(22, dpi), gap = Px(16, dpi);
         int gb = GlyphFontFor(dpi) != 0 ? Px(20, dpi) + Px(10, dpi) : 0;
         int need = pad * 2 + gb + tw + (hasPct ? nw + gap : 0);
         // grows with the text up to 480 px (monospace is wide), then the text ellipsizes (DT_END_ELLIPSIS)
         int w = Math.Min(Math.Max(Px(236, dpi), need), Math.Min(maxW, Px(480, dpi)));
-        return new Metrics { W = w, H = Px(52, dpi), NumW = nw, TextW = tw, Pad = pad, GlyphBox = gb, Gap = gap, Dpi = dpi };
+        return new Metrics { W = w, H = Px(52, dpi), NumW = nw, TextW = tw, Pad = pad, GlyphBox = gb, Gap = gap, Dpi = dpi, Gp = gp, Light = light };
     }
 
     /// <summary>
@@ -550,16 +684,22 @@ static unsafe class Osd
             left += m.GlyphBox;
         }
 
-        var fo = SelectObject(dc, FontFor(dpi));
         int right = m.W - pad;
-        if (bar)
+        var numRc = new RECT { Left = right - m.NumW, Top = rowTop + nudge, Right = right, Bottom = rowTop + rowH + nudge };
+        var textRc = new RECT { Left = left, Top = rowTop + nudge, Right = right - (bar ? m.NumW + m.Gap : 0), Bottom = rowTop + rowH + nudge };
+        if (m.Gp)
         {
-            SetTextColor(dc, t.Dim);
-            DrawStr(dc, pct.ToString(), new RECT { Left = right - m.NumW, Top = rowTop + nudge, Right = right, Bottom = rowTop + rowH + nudge }, DT_RIGHT | DT_VCENTER);
+            if (bar) GpDrawStr(dc, dpi, pct.ToString(), numRc, true, t.Dim);
+            GpDrawStr(dc, dpi, text, textRc, false, t.Fg);
         }
-        SetTextColor(dc, t.Fg);
-        DrawStr(dc, text, new RECT { Left = left, Top = rowTop + nudge, Right = right - (bar ? m.NumW + m.Gap : 0), Bottom = rowTop + rowH + nudge }, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
-        SelectObject(dc, fo);
+        else
+        {
+            var fo = SelectObject(dc, FontFor(dpi, m.Light));
+            if (bar) { SetTextColor(dc, t.Dim); DrawStr(dc, pct.ToString(), numRc, DT_RIGHT | DT_VCENTER); }
+            SetTextColor(dc, t.Fg);
+            DrawStr(dc, text, textRc, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            SelectObject(dc, fo);
+        }
 
         if (bar)
         {
@@ -628,10 +768,10 @@ static unsafe class Osd
     }
 
     // Border = colour + alpha drawn over the panel (dark: white 10%, light: black 8%). Track is pre-blended over Bg
-    // and drawn opaque, like the rest of the content. Fill (volume bar progress) = Dial's violet accent, the only colour.
+    // and drawn opaque, like the rest of the content. Fill (volume bar progress) = Dial's accent (Accent.cs: system / violet / custom), the only colour.
     static Theme ThemeFor(bool dark) => dark
-        ? new Theme { Bg = Rgb(0x1F, 0x1F, 0x1F), Border = Rgb(0xFF, 0xFF, 0xFF), BorderAlpha = 26, Fg = Rgb(0xF5, 0xF5, 0xF5), Dim = Rgb(0xA3, 0xA3, 0xA3), Track = Rgb(0x3A, 0x3A, 0x3A), Fill = Rgb(0xA6, 0x8B, 0xFF) }
-        : new Theme { Bg = Rgb(0xFA, 0xFA, 0xFA), Border = Rgb(0x00, 0x00, 0x00), BorderAlpha = 20, Fg = Rgb(0x17, 0x17, 0x17), Dim = Rgb(0x73, 0x73, 0x73), Track = Rgb(0xE1, 0xE1, 0xE1), Fill = Rgb(0x6D, 0x4F, 0xE0) };
+        ? new Theme { Bg = Rgb(0x1F, 0x1F, 0x1F), Border = Rgb(0xFF, 0xFF, 0xFF), BorderAlpha = 26, Fg = Rgb(0xF5, 0xF5, 0xF5), Dim = Rgb(0xA3, 0xA3, 0xA3), Track = Rgb(0x3A, 0x3A, 0x3A), Fill = Accent.ColorRef(true) }
+        : new Theme { Bg = Rgb(0xFA, 0xFA, 0xFA), Border = Rgb(0x00, 0x00, 0x00), BorderAlpha = 20, Fg = Rgb(0x22, 0x22, 0x26), Dim = Rgb(0x73, 0x73, 0x73), Track = Rgb(0xE1, 0xE1, 0xE1), Fill = Accent.ColorRef(false), Light = true };
 
     // ---- Image encoders (BMP and a dependency-free PNG with stored deflate blocks) -----------------------------
 

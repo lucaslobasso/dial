@@ -233,6 +233,6 @@ static class Engine
             catch { padCached = false; }
             padCheckedAt = Environment.TickCount64;
         }
-        return $$"""{"pad":{{(padCached ? "true" : "false")}},"profile":"{{JsonEncodedText.Encode(LastProfile)}}","paused":{{(Paused ? "true" : "false")}},"locked":{{(Input.Locked ? "true" : "false")}},"mode":"{{(Settings.Current.Swallow ? "hook" : "raw")}}","version":"{{typeof(Engine).Assembly.GetName().Version?.ToString(3)}}"}""";
+        return $$"""{"pad":{{(padCached ? "true" : "false")}},"profile":"{{JsonEncodedText.Encode(LastProfile)}}","paused":{{(Paused ? "true" : "false")}},"locked":{{(Input.Locked ? "true" : "false")}},"mode":"{{(Settings.Current.Swallow ? "hook" : "raw")}}","version":"{{typeof(Engine).Assembly.GetName().Version?.ToString(3)}}","accent":{{Accent.Json()}}}""";
     }
 }

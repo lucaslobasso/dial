@@ -16,7 +16,7 @@ tray app and one settings page.
   - **display mode** (extend / screen 1 / screen 2 / duplicate) and **rotate a monitor** (landscape ↔ portrait)
   - run programs, scripts and URLs, key combos and typed text
   - **key lock** (`lock`, target `on` / `off` / `toggle`), see below
-- **On-screen display:** a Windows 11-style flyout. It updates in place while you spin the knob.
+- **On-screen display:** a Windows 11-style translucent flyout. It updates in place while you spin the knob.
 
 ![OSD](docs/osd.png)
 
@@ -77,11 +77,18 @@ The config file is `%APPDATA%\Dial\config.json`. Saving it applies the change im
 hides F13–F24 from other apps. With `swallow: false`, Dial uses raw input filtered to the pad, and the keys also
 reach the focused app.
 
+`accent` colours the OSD volume bar and the settings page highlights: `"system"` (the default) follows the Windows
+accent colour live (a light shade on dark theme, a dark one on light theme, picked for at least 3:1 contrast),
+`"violet"` is Dial's own, and `"#rrggbb"` is any colour. It is also in the settings drawer.
+
 ## Icons and fonts
-The tray icon is a ring with a tick (the knob marker), drawn at runtime in the taskbar's theme colour (white on dark,
-near-black on light). `src/dial.ico` and the settings page favicon are the same glyph on a dark disc; regenerate the
-`.ico` with `python tools/make-icons.py`. The settings page uses [Fira Code](https://github.com/tonsky/FiraCode)
-(SIL OFL 1.1, license in `src/web/fonts/OFL.txt`), embedded in the exe.
+The tray icon, `src/dial.ico` and the settings page favicon are one badge: a ring with a tick (the knob marker) on a
+dark disc. The tray icon is drawn at runtime at the taskbar's icon size (with a thin rim on a dark taskbar);
+regenerate the `.ico` with `python tools/make-icons.py`. The settings page and the OSD use
+[Fira Code](https://github.com/tonsky/FiraCode) (SIL OFL 1.1, license in `src/web/fonts/OFL.txt`), embedded in the
+exe. The OSD's `DialFiraCode-Medium.ttf` / `DialFiraCode-Retina.ttf` are the official hinted 6.2 fonts subset to the
+page's characters and renamed ("Dial Fira Code ...") so an installed Fira Code can't replace them; the OFL has no
+reserved font name, so renaming is allowed.
 
 ## License
 MIT
