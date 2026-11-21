@@ -10,6 +10,7 @@ static unsafe class Pad
 {
     const int Positions = 8;        // keys + knob (3 states) per layer
     const int ChunkMax = 28;        // VIA buffer commands carry at most 28 data bytes
+    const int WriteChunkMax = 24;
     const int TimeoutMs = 1000;
 
     // ---------------------------------------------------------------- public API
@@ -249,7 +250,8 @@ static unsafe class Pad
     {
         for (int done = 0; done < data.Length;)
         {
-            int n = Math.Min(ChunkMax, data.Length - done);
+            // This DOIO firmware drops the last 2 bytes of a full 28-byte write (verified on the pad), so writes use 24.
+            int n = Math.Min(WriteChunkMax, data.Length - done);
             int o = offset + done;
             var args = new byte[3 + n];
             args[0] = (byte)(o >> 8); args[1] = (byte)o; args[2] = (byte)n;
