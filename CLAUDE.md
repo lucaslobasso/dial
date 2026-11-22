@@ -18,8 +18,17 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
   (#2E2E2E at 16 px). Program.cs redraws (NIM_MODIFY) on WM_SETTINGCHANGE "ImmersiveColorSet", WM_DPICHANGED,
   WM_DISPLAYCHANGE. `Dial.exe --render-tray-preview <dir>` dumps the PNGs. Keep the geometry table in sync with
   `tools/make-icons.py` (`src/dial.ico`; 16/20 use whole-pixel strokes at runtime). The favicon is an inline SVG.
-- Settings page font: Fira Code 400/500/600 woff2 embedded and served at `/fonts/*` (whitelisted). Literal text
-  (inputs, kbd, `.mono`, `.kid`, `.no-liga`) turns ligatures off.
+- Settings page style = transit-ui (tokens, Fira Code + ligatures, base.css components, light theme), vendored into
+  `web/transit/` by `node ../transit-ui/sync.mjs dial` (run from the dial repo; `--repo <worktree>` from transit-ui
+  targets a worktree; `--check` = drift). Never edit `web/transit/**`; change transit-ui and re-sync. Dial.csproj
+  embeds `web/transit/src/*.css` + `fonts/*.woff2` as `transit/...`; Server.cs serves a fixed whitelist
+  (`Vendored`), adding a vendored file means adding it there. index.html links them with relative URLs (fonts, tokens,
+  accent, light, base, then its own `<style>`), pins `html { font-size: 11px }` (tokens.css scales with the viewport
+  for TVs), uses base `.btn` + `btn-primary/-ghost/-danger/-sm/-icon`, and keeps Dial's own classes off base names
+  (`.panel`, `.empty-box`, `.dtoast`, `.checks.inline`; base owns `.card`, `.empty`, `.toast`, `.chips`). Focus fills
+  and rings show for `:focus-visible` only (base.css uses `:focus` for TV d-pad). Light theme: transit `light.css`
+  (system or `data-theme`, `?theme=light|dark`); Dial-only colours use `light-dark()`. Literal text (inputs, kbd,
+  `select`, `.mono`, `.kid`, `.no-liga`) turns ligatures off.
 - OSD fonts: `web/fonts/DialFiraCode-Medium.ttf` (500, dark theme, GDI DrawText) and `DialFiraCode-Retina.ttf` (450,
   light theme, GDI+ DrawString AntiAliasGridFit, #222226): official hinted v6.2 TTFs subset with pyftsubset to the
   page woff2's 711 code points and renamed (name IDs 1/4/6 = "Dial Fira Code ...") because the user's installed
@@ -31,7 +40,8 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
   dark theme Light2 (-> Light3), light theme Dark1 (-> Dark2 -> Dark3) while < 3:1 vs the OSD panel and page
   backgrounds; no palette -> DWM AccentColor mixed to white/black; else violet. Refreshed on ImmersiveColorSet,
   WM_DWMCOLORIZATIONCOLORCHANGED (0x320) and config reloads; `/api/status` `accent` + SSE `{"t":"accent"}`; the page
-  sets `--accent` / `--on-accent` inline (CSS keeps violet as the initial value).
+  sets `--accent` / `--on-accent` inline as `light-dark()`, plus `--rt-accent-rgb-dark/-light` that the page CSS maps
+  to `--accent-rgb` per theme; `--focus` is derived from `--accent` (transit `accent.css` = violet fallback).
 - Tray menu dark mode: uxtheme ordinals 135/133/136 (SetPreferredAppMode, AllowDarkModeForWindow, FlushMenuThemes),
   re-applied on WM_SETTINGCHANGE `ImmersiveColorSet`.
 
