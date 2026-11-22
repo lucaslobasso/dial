@@ -18,6 +18,21 @@ static class Server
 
     public static string Url => $"http://127.0.0.1:{port}/";
 
+    /// <summary>Vendored transit-ui files (web/transit, synced from transit-ui): the only static paths served besides "/".
+    /// The embedded resource name is the path without the leading slash (see Dial.csproj).</summary>
+    static readonly Dictionary<string, string> Vendored = new(StringComparer.Ordinal)
+    {
+        ["/transit/src/fonts.css"] = "text/css; charset=utf-8",
+        ["/transit/src/tokens.css"] = "text/css; charset=utf-8",
+        ["/transit/src/accent.css"] = "text/css; charset=utf-8",
+        ["/transit/src/light.css"] = "text/css; charset=utf-8",
+        ["/transit/src/base.css"] = "text/css; charset=utf-8",
+        ["/transit/fonts/FiraCode-400.woff2"] = "font/woff2",
+        ["/transit/fonts/FiraCode-500.woff2"] = "font/woff2",
+        ["/transit/fonts/FiraCode-600.woff2"] = "font/woff2",
+        ["/transit/fonts/FiraCode-700.woff2"] = "font/woff2",
+    };
+
     [DllImport("ole32.dll")] static extern int CoInitializeEx(IntPtr reserved, uint coInit);
 
     public static void Start(int p)
@@ -166,12 +181,12 @@ static class Server
                         keep = true;
                         break;
                     }
-                case ("GET", "/fonts/FiraCode-400.woff2" or "/fonts/FiraCode-500.woff2" or "/fonts/FiraCode-600.woff2"): // whitelist, no traversal
-                    using (var rs = typeof(Server).Assembly.GetManifestResourceStream(path[1..]))
+                case ("GET", var file) when Vendored.TryGetValue(file, out var type): // whitelist, no traversal
+                    using (var rs = typeof(Server).Assembly.GetManifestResourceStream(file[1..]))
                     {
                         if (rs is null) { Send(ns, 404, "text/plain", "not found"); break; }
                         var ms = new MemoryStream(); rs.CopyTo(ms);
-                        Send(ns, 200, "font/woff2", ms.ToArray(), "public, max-age=31536000, immutable");
+                        Send(ns, 200, type, ms.ToArray(), type == "font/woff2" ? "public, max-age=31536000, immutable" : "no-store");
                     }
                     break;
                 default:

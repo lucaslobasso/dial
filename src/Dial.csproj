@@ -11,7 +11,7 @@
     <RootNamespace>Dial</RootNamespace>
     <AssemblyTitle>Dial</AssemblyTitle>
     <Product>Dial</Product>
-    <Version>0.3.3</Version>
+    <Version>0.3.4</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>dial.ico</ApplicationIcon>
 
@@ -32,10 +32,12 @@
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
     <EmbeddedResource Include="web\index.html" LogicalName="index.html" />
-    <EmbeddedResource Include="web\fonts\FiraCode-400.woff2" LogicalName="fonts/FiraCode-400.woff2" />
-    <EmbeddedResource Include="web\fonts\FiraCode-500.woff2" LogicalName="fonts/FiraCode-500.woff2" />
-    <EmbeddedResource Include="web\fonts\FiraCode-600.woff2" LogicalName="fonts/FiraCode-600.woff2" />
-    <!-- OSD text fonts (hinted TTF, renamed families), registered privately for GDI + GDI+; not served (no fonts/ prefix) -->
+    <!-- transit-ui, vendored by `node ../transit-ui/sync.mjs dial`; Server.cs serves a fixed whitelist of these -->
+    <EmbeddedResource Include="web\transit\src\*.css" LogicalName="transit/src/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="web\transit\fonts\*.woff2" LogicalName="transit/fonts/%(Filename)%(Extension)" />
+    <!-- OSD text fonts (hinted TTF, renamed families), registered privately for GDI + GDI+; not served -->
+    <!-- (not in the Server.cs whitelist); OFL.txt next to them covers these Fira Code derivatives -->
+
     <EmbeddedResource Include="web\fonts\DialFiraCode-*.ttf" LogicalName="%(Filename).ttf" />
   </ItemGroup>
 </Project>

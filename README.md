@@ -85,10 +85,23 @@ accent colour live (a light shade on dark theme, a dark one on light theme, pick
 The tray icon, `src/dial.ico` and the settings page favicon are one badge: a ring with a tick (the knob marker) on a
 dark disc. The tray icon is drawn at runtime at the taskbar's icon size (with a thin rim on a dark taskbar);
 regenerate the `.ico` with `python tools/make-icons.py`. The settings page and the OSD use
-[Fira Code](https://github.com/tonsky/FiraCode) (SIL OFL 1.1, license in `src/web/fonts/OFL.txt`), embedded in the
-exe. The OSD's `DialFiraCode-Medium.ttf` / `DialFiraCode-Retina.ttf` are the official hinted 6.2 fonts subset to the
+[Fira Code](https://github.com/tonsky/FiraCode) (SIL OFL 1.1, license in `src/web/fonts/OFL.txt` and
+`src/web/transit/fonts/OFL.txt`), embedded in the exe. The OSD's `DialFiraCode-Medium.ttf` / `DialFiraCode-Retina.ttf` are the official hinted 6.2 fonts subset to the
 page's characters and renamed ("Dial Fira Code ...") so an installed Fira Code can't replace them; the OFL has no
 reserved font name, so renaming is allowed.
+
+## Settings page style
+The settings page uses [transit-ui](https://github.com/lucaslobasso/transit-ui) (private), the design system of
+Terminal, Station and Line: its tokens, Fira Code with ligatures, base components and an opt-in light theme, vendored
+into `src/web/transit/` (do not edit those files). Re-sync after a transit-ui change, with both repos side by side in
+`Documents\GitHub`:
+
+```sh
+node ../transit-ui/sync.mjs dial            # from the dial repo
+node ../transit-ui/sync.mjs dial --check    # fails when src/web/transit drifted
+```
+
+Dial's accent is not transit's: it follows the Windows accent at runtime, with violet as the fallback.
 
 ## License
 MIT
