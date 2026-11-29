@@ -43,7 +43,7 @@ static unsafe class Program
         Input.Start(Hwnd);
         Server.Start(Settings.Current.Port);
         AddTray();
-        SetTimer(Hwnd, T_WATCHDOG, 10 * 60_000, 0);
+        SetTimer(Hwnd, T_WATCHDOG, 30_000, 0);
         ArmWatch();
         Log.Write($"start {typeof(Program).Assembly.GetName().Version?.ToString(3)}: {(Settings.Current.Swallow ? "hook" : "raw input")}, settings {Server.Url}");
         if (openSettings) OpenSettings();
@@ -85,7 +85,14 @@ static unsafe class Program
         // a hidden top-level window (not message-only): it must receive TaskbarCreated and power broadcasts
         Hwnd = CreateWindowExW(0x80 /* WS_EX_TOOLWINDOW */, WindowClass, "Dial", 0, 0, 0, 0, 0, 0, 0, inst, 0);
         wmTaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
+        // UIAccess raises our integrity above Explorer's, so UIPI would drop what medium-IL processes send us: tray
+        // clicks, TaskbarCreated, the second-instance poke, theme/accent broadcasts. Let exactly those through.
+        foreach (uint m in new[] { WM_TRAY, wmTaskbarCreated, wmOpenSettings, 0x1Au /* WM_SETTINGCHANGE */, 0x320u /* WM_DWMCOLORIZATIONCOLORCHANGED */ })
+            if (m != 0) ChangeWindowMessageFilterEx(Hwnd, m, 1 /* MSGFLT_ALLOW */, 0);
+        Osd.LogUiAccess();
     }
+
+    [DllImport("user32.dll", ExactSpelling = true)] static extern int ChangeWindowMessageFilterEx(nint hwnd, uint msg, uint action, nint info);
 
     [UnmanagedCallersOnly]
     static nint WndProc(nint h, uint msg, nint w, nint l)
@@ -95,6 +102,7 @@ static unsafe class Program
             switch (msg)
             {
                 case WM_INPUT: Input.OnRawInput(l); break;
+                case Input.WM_PADKEY: Engine.OnKey(Input.KeyName((uint)w), l != 0); return 0;
                 case WM_LOCK: return ApplyLock((int)w & 0xF, quiet: ((int)w & 0x10) != 0) ? 1 : 0;
                 case Engine.WM_FEEDBACK: Engine.OnFeedback(); ScheduleTrim(); return 0;
                 case WM_TIMER: OnTimer((nuint)w); return 0;
@@ -141,7 +149,7 @@ static unsafe class Program
                     Accent.Refresh();
                 }
                 break;
-            case T_WATCHDOG: Input.Start(Hwnd); break; // Windows silently drops a hook that once timed out
+            case T_WATCHDOG: Input.Rehook(); break; // Windows silently drops a hook that once timed out
             case T_TRIM:
                 KillTimer(Hwnd, T_TRIM);
                 GC.Collect();
@@ -235,8 +243,8 @@ static unsafe class Program
             case CMD_SETTINGS: OpenSettings(); break;
             case CMD_PAUSE: Engine.Paused = !Engine.Paused; Engine.Reset(); UpdateTip(); break;
             case CMD_UNLOCK: ApplyLock(0); break;
-            case CMD_CONFIG: ShellExecuteW(0, null, "notepad.exe", $"\"{Paths.ConfigFile}\"", null, 1); break;
-            case CMD_LOG: ShellExecuteW(0, null, "notepad.exe", $"\"{Paths.LogFile}\"", null, 1); break;
+            case CMD_CONFIG: Send.Open("notepad.exe", $"\"{Paths.ConfigFile}\""); break;
+            case CMD_LOG: Send.Open("notepad.exe", $"\"{Paths.LogFile}\""); break;
             case CMD_EXIT: DestroyWindow(Hwnd); break;
         }
     }
@@ -248,7 +256,7 @@ static unsafe class Program
     {
         if (Environment.TickCount64 - lastOpen < 1500) return;
         lastOpen = Environment.TickCount64;
-        ShellExecuteW(0, null, Server.Url, null, null, 1);
+        Send.Open(Server.Url);
     }
 
     // ---- key lock ----

@@ -16,7 +16,8 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
 - `TrayIcon.cs` draws the badge (#1F1F1F disc + white ring/tick, like dial.ico and the favicon) with GDI+ at
   SM_CXSMICON for the primary monitor's DPI; a dark taskbar (`SystemUsesLightTheme` 0) adds a 1 px #3A3A3A rim
   (#2E2E2E at 16 px). Program.cs redraws (NIM_MODIFY) on WM_SETTINGCHANGE "ImmersiveColorSet", WM_DPICHANGED,
-  WM_DISPLAYCHANGE. `Dial.exe --render-tray-preview <dir>` dumps the PNGs. Keep the geometry table in sync with
+  WM_DISPLAYCHANGE. `Dial.exe --render-tray-preview <dir>` dumps the PNGs (from a
+  `-p:UiAccess=false` build, `| Out-Host`; see Gotchas on launching). Keep the geometry table in sync with
   `tools/make-icons.py` (`src/dial.ico`; 16/20 use whole-pixel strokes at runtime). The favicon is an inline SVG.
 - Settings page style = transit-ui (tokens, Fira Code + ligatures, base.css components, light theme), vendored into
   `web/transit/` by `node ../transit-ui/sync.mjs dial` (run from the dial repo; `--repo <worktree>` from transit-ui
@@ -46,7 +47,13 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
   re-applied on WM_SETTINGCHANGE `ImmersiveColorSet`.
 
 ## Build / test
-- `dotnet publish src/Dial.csproj -c Release -o out`; `.\install.ps1` installs + Run key + Start menu shortcut.
+- `dotnet publish src/Dial.csproj -c Release -o out`; `.\install.ps1` builds, signs (`CN=Dial Local Code Signing`,
+  CurrentUser\My), then ONE elevated step trusts the public cert (LocalMachine\Root + TrustedPublisher) and copies to
+  `%ProgramFiles%\Dial`; then it verifies the signature, removes the legacy `%LOCALAPPDATA%\Dial` exe, sets the Run
+  key + Start menu shortcut and starts it. `uninstall.ps1 [-Purge] [-RemoveCert]`.
+- Test copies: `dotnet publish src/Dial.csproj -c Release -p:UiAccess=false -o out` (swaps in `app.noui.manifest`
+  and defines `NO_UIACCESS`, which also forces a rebuild when switching variants). The default build is uiAccess and
+  won't start from `out\` unsigned. Keep `app.manifest` and `app.noui.manifest` identical except `uiAccess`.
 - `DIAL_DIR=<folder>` isolates config/log (own mutex, may run next to the installed copy; set another `port`).
 - `DIAL_DEBUG=1` logs key edges, fires and key-lock blocks/injections; `DIAL_ACCEPT_INJECTED=1` lets SendInput
   F13-F24 drive the engine and makes unmarked injected keys count as physical for the key lock (tests);
@@ -61,6 +68,18 @@ as taskbar-glance / claude-taskbar. Companion app for the DOIO KB04-style pad (U
   exit / resume inject Alt up. Injections carry `Send.Marker` so the hook lets them through.
 - Pad writes go through the raw keymap buffer (0x12/0x13) by position; row/col are unknown. Always back up first.
 - Defender ML flagged the fresh unsigned exe as Behavior:Win32/Persistence.A!ml right after install set the Run key.
+- UIAccess (manifest `uiAccess="true"`, so the topmost OSD sits above fullscreen/FSO games; legacy exclusive
+  fullscreen still covers it, nothing can draw there). Windows only starts it when it is Authenticode-signed with a
+  cert chaining to LocalMachine\Root AND runs from a secure folder (Program Files): every build must be re-signed
+  (unsigned/invalid -> "A referral was returned from the server", 0x8007202B), and a default build in `out\` or
+  under a DIAL_DIR test setup won't start (use `-p:UiAccess=false`).
+- Launch it with ShellExecute only (`Start-Process`, Explorer, Run key). `CreateProcess` from a medium process
+  (PowerShell `&`, pipes, `Process.Start` with UseShellExecute=false, `-RedirectStandardOutput`) fails with 740
+  ERROR_ELEVATION_REQUIRED. CLI modes AttachConsole(parent), so their text may not reach a Start-Process caller;
+  scripts use the exit code (`Start-Process -Wait -PassThru`, `.ExitCode`). game-mode.ps1 does this for `--lock`.
+- A UIAccess token runs one notch above medium integrity: medium processes can't kill it (install/uninstall stop the
+  Program Files copy in the elevated step) and UIPI drops their window messages unless allowed with
+  ChangeWindowMessageFilterEx (e.g. Explorer's TaskbarCreated). Children Dial starts likely inherit the token.
 - OSD = layered window + UpdateLayeredWindow (premultiplied per-pixel alpha, constant alpha for the fade), which is
   what keeps it click-through (WS_EX_LAYERED|WS_EX_TRANSPARENT) and never activated. A DWM system backdrop
   (acrylic/Mica) can't apply to such a window; translucency is done in the bitmap instead (panel ~88% alpha, opaque

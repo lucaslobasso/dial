@@ -254,6 +254,8 @@ static unsafe class Send
             bool pathLike = !isUrl && (Path.IsPathRooted(target) || target.IndexOfAny(['\\', '/']) >= 0);
             if (pathLike && !File.Exists(target) && !Directory.Exists(target))
                 return new Feedback("Not found: " + Path.GetFileName(target));
+            // Absolute, so it means the same thing when Explorer (another current directory) starts it.
+            if (pathLike) target = Path.GetFullPath(target);
 
             string file = target, dir = "";
             int show = SW_SHOWNORMAL;
@@ -275,6 +277,16 @@ static unsafe class Send
             }
 
             com = CoInitializeEx(0, 0x2 | 0x4) >= 0; // apartment threaded + no OLE1 DDE; S_FALSE if already initialised
+
+            // UIAccess / raised integrity: start it through Explorer so it doesn't inherit Dial's token.
+            // Explorer's ShellExecute is fire-and-forget and shows its own error box, so a bare name that doesn't
+            // resolve goes the ShellExecuteEx way (no UI, "Not found" feedback) instead.
+            if (ShellLaunch.Wanted && (isUrl || pathLike || ShellLaunch.Resolvable(file)))
+            {
+                int hr = ShellLaunch.Exec(file, args, dir, show);
+                if (hr >= 0) return new Feedback("Started " + name);
+                Log.Write("Run \"" + target + "\": shell launch failed 0x" + hr.ToString("X8") + ", falling back to ShellExecuteEx");
+            }
 
             int ok, err;
             fixed (char* pf = file) fixed (char* pa = args) fixed (char* pd = dir)
@@ -298,5 +310,206 @@ static unsafe class Send
         }
         catch (Exception e) { Log.Write("Run: " + e); return new Feedback("Couldn't start " + target); }
         finally { if (com) CoUninitialize(); }
+    }
+
+    /// <summary>
+    /// Opens a file / program / URL like ShellExecuteW(0, null, file, args, null, SW_SHOWNORMAL) (tray menu: config,
+    /// log, settings page), but through Explorer when Dial has UIAccess, so the browser / editor doesn't inherit it.
+    /// Never throws; false when it couldn't be started.
+    /// </summary>
+    public static bool Open(string file, string? args = null)
+    {
+        bool com = false;
+        try
+        {
+            com = CoInitializeEx(0, 0x2 | 0x4) >= 0;
+            if (ShellLaunch.Wanted)
+            {
+                int hr = ShellLaunch.Exec(file, args, "", SW_SHOWNORMAL);
+                if (hr >= 0) return true;
+                Log.Write("Open \"" + file + "\": shell launch failed 0x" + hr.ToString("X8") + ", falling back to ShellExecuteEx");
+            }
+            fixed (char* pf = file) fixed (char* pa = args)
+            {
+                var info = new SHELLEXECUTEINFOW
+                {
+                    cbSize = (uint)sizeof(SHELLEXECUTEINFOW), fMask = SEE_MASK_NOASYNC,
+                    lpFile = pf, lpParameters = pa, nShow = SW_SHOWNORMAL,
+                };
+                if (ShellExecuteExW(&info) != 0) return true;
+                Log.Write("Open \"" + file + "\": ShellExecuteEx error " + Marshal.GetLastWin32Error());
+                return false;
+            }
+        }
+        catch (Exception e) { Log.Write("Open: " + e); return false; }
+        finally { if (com) CoUninitialize(); }
+    }
+
+    /// <summary>
+    /// Launch through the desktop shell (Explorer): IShellWindows.FindWindowSW(desktop) -> IServiceProvider ->
+    /// IShellBrowser -> active IShellView -> background IDispatch (IShellFolderViewDual) -> Application
+    /// (IShellDispatch2) -> ShellExecute. Explorer then calls ShellExecuteEx itself, so the child gets Explorer's
+    /// token (no UIAccess, medium integrity, not elevated) and Explorer's environment, exactly like a Start menu or
+    /// desktop launch, with full ShellExecute semantics (verbs, args, working dir, documents, URLs).
+    /// Used only when Dial's token has UIAccess or runs above medium integrity. DIAL_FORCE_SHELL_LAUNCH=1 forces it
+    /// in any build (tests: a -p:UiAccess=false copy can exercise this path; the child's parent becomes explorer.exe).
+    /// The interfaces are dual (IDispatch-derived) and called through their vtables with function pointers: AOT-safe,
+    /// no IDispatch::Invoke, no reflection, and each slot is explicit instead of 30+ placeholder methods. Slot numbers
+    /// are from the Windows SDK C vtables (ExDisp.h, ShlDisp.h, ShObjIdl_core.h, servprov.h): IUnknown = 0-2,
+    /// IDispatch = 3-6, IOleWindow = 3-4.
+    /// </summary>
+    static class ShellLaunch
+    {
+        public static readonly bool Wanted = Detect();
+
+        static bool Detect()
+        {
+            try
+            {
+                if (Environment.GetEnvironmentVariable("DIAL_FORCE_SHELL_LAUNCH") == "1") { Log.Write("Run: shell launch forced (DIAL_FORCE_SHELL_LAUNCH)"); return true; }
+                nint tok;
+                if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok) == 0) return false;
+                try
+                {
+                    uint ui = 0, len;
+                    bool uiAccess = GetTokenInformation(tok, TokenUIAccess, &ui, 4, &len) != 0 && ui != 0;
+                    uint rid = 0;
+                    byte* buf = stackalloc byte[64];
+                    if (GetTokenInformation(tok, TokenIntegrityLevel, buf, 64, &len) != 0)
+                    {
+                        nint sid = *(nint*)buf; // TOKEN_MANDATORY_LABEL.Label.Sid
+                        byte n = *GetSidSubAuthorityCount(sid);
+                        if (n > 0) rid = *GetSidSubAuthority(sid, (uint)(n - 1));
+                    }
+                    bool want = uiAccess || rid > SECURITY_MANDATORY_MEDIUM_RID;
+                    if (want) Log.Write("Run: launching through Explorer (UIAccess " + uiAccess + ", integrity 0x" + rid.ToString("X") + ")");
+                    return want;
+                }
+                finally { CloseHandle(tok); }
+            }
+            catch (Exception e) { Log.Write("ShellLaunch.Detect: " + e.Message); return false; }
+        }
+
+        /// <summary>HRESULT of IShellDispatch2::ShellExecute (or of the step that failed). Never throws.</summary>
+        public static int Exec(string file, string? args, string dir, int show)
+        {
+            nint windows = 0, disp = 0, sp = 0, browser = 0, view = 0, bg = 0, folderView = 0, app = 0, shell = 0;
+            nint bFile = 0, bArgs = 0, bDir = 0, bOp = 0;
+            try
+            {
+                Guid clsid = ClsidShellWindows, iid = IidShellWindows;
+                int hr = CoCreateInstance(&clsid, 0, CLSCTX_ALL, &iid, &windows);
+                if (hr < 0) return Fail("CoCreateInstance(ShellWindows)", hr);
+
+                VARIANT loc = new() { vt = VT_I4, i4 = CSIDL_DESKTOP }, root = default;
+                int hwnd;
+                hr = ((delegate* unmanaged<nint, VARIANT*, VARIANT*, int, int*, int, nint*, int>)Slot(windows, 15))
+                    (windows, &loc, &root, SWC_DESKTOP, &hwnd, SWFO_NEEDDISPATCH, &disp); // FindWindowSW
+                if (hr < 0 || disp == 0) return Fail("FindWindowSW", hr < 0 ? hr : E_FAIL);
+
+                if ((hr = QI(disp, IidServiceProvider, &sp)) < 0) return Fail("QI IServiceProvider", hr);
+                Guid sid = SidTopLevelBrowser, iidBrowser = IidShellBrowser;
+                hr = ((delegate* unmanaged<nint, Guid*, Guid*, nint*, int>)Slot(sp, 3))(sp, &sid, &iidBrowser, &browser); // QueryService
+                if (hr < 0 || browser == 0) return Fail("QueryService(TopLevelBrowser)", hr < 0 ? hr : E_FAIL);
+
+                hr = ((delegate* unmanaged<nint, nint*, int>)Slot(browser, 15))(browser, &view); // QueryActiveShellView
+                if (hr < 0 || view == 0) return Fail("QueryActiveShellView", hr < 0 ? hr : E_FAIL);
+
+                Guid iidDispatch = IidDispatch;
+                hr = ((delegate* unmanaged<nint, uint, Guid*, nint*, int>)Slot(view, 15))(view, SVGIO_BACKGROUND, &iidDispatch, &bg); // GetItemObject
+                if (hr < 0 || bg == 0) return Fail("GetItemObject(background)", hr < 0 ? hr : E_FAIL);
+
+                if ((hr = QI(bg, IidShellFolderViewDual, &folderView)) < 0) return Fail("QI IShellFolderViewDual", hr);
+                hr = ((delegate* unmanaged<nint, nint*, int>)Slot(folderView, 7))(folderView, &app); // get_Application
+                if (hr < 0 || app == 0) return Fail("get_Application", hr < 0 ? hr : E_FAIL);
+
+                if ((hr = QI(app, IidShellDispatch2, &shell)) < 0) return Fail("QI IShellDispatch2", hr);
+
+                bFile = Marshal.StringToBSTR(file);
+                VARIANT vArgs = default, vDir = default, vShow = new() { vt = VT_I4, i4 = show };
+                if (!string.IsNullOrEmpty(args)) { bArgs = Marshal.StringToBSTR(args); vArgs = new() { vt = VT_BSTR, p = bArgs }; }
+                if (dir.Length > 0) { bDir = Marshal.StringToBSTR(dir); vDir = new() { vt = VT_BSTR, p = bDir }; }
+                // Empty operation = the default verb, like lpVerb = null in ShellExecuteEx.
+                bOp = Marshal.StringToBSTR("");
+                VARIANT vOp = new() { vt = VT_BSTR, p = bOp };
+                // VARIANTs by value: the x64 ABI passes each (24 bytes) as a pointer to a caller copy; the function
+                // pointer signature takes care of that.
+                hr = ((delegate* unmanaged<nint, nint, VARIANT, VARIANT, VARIANT, VARIANT, int>)Slot(shell, 31))
+                    (shell, bFile, vArgs, vDir, vOp, vShow); // ShellExecute
+                if (hr < 0) return Fail("IShellDispatch2.ShellExecute", hr);
+                return hr;
+            }
+            catch (Exception e) { Log.Write("ShellLaunch: " + e.Message); return E_FAIL; }
+            finally
+            {
+                foreach (var b in (ReadOnlySpan<nint>)[bFile, bArgs, bDir, bOp]) if (b != 0) Marshal.FreeBSTR(b);
+                foreach (var o in (ReadOnlySpan<nint>)[shell, app, folderView, bg, view, browser, sp, disp, windows]) if (o != 0) Marshal.Release(o);
+            }
+        }
+
+        /// <summary>
+        /// Whether a bare name (no path) would resolve the way ShellExecuteEx resolves it: a protocol ("ms-settings:x"),
+        /// a file on the search path (Dial's folder, system folders, PATH; ".exe" added when there's no extension), or
+        /// an App Paths entry (HKCU, then HKLM).
+        /// </summary>
+        public static bool Resolvable(string name)
+        {
+            if (name.Contains(':')) return true;
+            char* buf = stackalloc char[520];
+            fixed (char* pn = name) fixed (char* pe = ".exe")
+                if (SearchPathW(null, pn, pe, 520, buf, null) != 0) return true;
+            string key = @"Software\Microsoft\Windows\CurrentVersion\App Paths\" + name;
+            foreach (var k in (ReadOnlySpan<string>)[key, key + ".exe"])
+                fixed (char* pk = k)
+                    foreach (var hive in (ReadOnlySpan<nint>)[HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE])
+                    {
+                        uint size = 0;
+                        if (RegGetValueW(hive, pk, null, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, null, null, &size) == 0) return true;
+                    }
+            Log.Write("ShellLaunch: \"" + name + "\" doesn't resolve, using ShellExecuteEx");
+            return false;
+        }
+
+        static int Fail(string step, int hr) { Log.Write("ShellLaunch: " + step + " failed 0x" + hr.ToString("X8")); return hr; }
+
+        static nint Slot(nint obj, int i) => (*(nint**)obj)[i];
+
+        static int QI(nint obj, Guid iid, nint* ppv) => ((delegate* unmanaged<nint, Guid*, nint*, int>)Slot(obj, 0))(obj, &iid, ppv);
+
+        /// <summary>x64 VARIANT (24 bytes): vt + 3 reserved words, then the 16-byte value union.</summary>
+        [StructLayout(LayoutKind.Explicit, Size = 24)]
+        struct VARIANT
+        {
+            [FieldOffset(0)] public ushort vt;
+            [FieldOffset(8)] public int i4;
+            [FieldOffset(8)] public nint p;
+        }
+
+        const ushort VT_I4 = 3, VT_BSTR = 8;
+        const int CSIDL_DESKTOP = 0, SWC_DESKTOP = 8, SWFO_NEEDDISPATCH = 1;
+        const uint SVGIO_BACKGROUND = 0, CLSCTX_ALL = 0x17, TOKEN_QUERY = 8;
+        const int TokenIntegrityLevel = 25, TokenUIAccess = 26;
+        const uint SECURITY_MANDATORY_MEDIUM_RID = 0x2000;
+        const int E_FAIL = unchecked((int)0x80004005);
+        const uint RRF_RT_REG_SZ = 0x2, RRF_RT_REG_EXPAND_SZ = 0x4, RRF_NOEXPAND = 0x10000000;
+        static readonly nint HKEY_CURRENT_USER = unchecked((nint)(int)0x80000001), HKEY_LOCAL_MACHINE = unchecked((nint)(int)0x80000002);
+
+        static readonly Guid ClsidShellWindows = new("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
+        static readonly Guid IidShellWindows = new("85CB6900-4D95-11CF-960C-0080C7F4EE85");
+        static readonly Guid IidServiceProvider = new("6D5140C1-7436-11CE-8034-00AA006009FA");
+        static readonly Guid SidTopLevelBrowser = new("4C96BE40-915C-11CF-99D3-00AA004AE837");
+        static readonly Guid IidShellBrowser = new("000214E2-0000-0000-C000-000000000046");
+        static readonly Guid IidDispatch = new("00020400-0000-0000-C000-000000000046");
+        static readonly Guid IidShellFolderViewDual = new("E7A1AF80-4D96-11CF-960C-0080C7F4EE85");
+        static readonly Guid IidShellDispatch2 = new("A4C6892C-3BA9-11D2-9DEA-00C04FB16162");
+
+        [DllImport("ole32.dll", ExactSpelling = true)] static extern int CoCreateInstance(Guid* clsid, nint outer, uint ctx, Guid* iid, nint* ppv);
+        [DllImport("kernel32.dll", ExactSpelling = true)] static extern nint GetCurrentProcess();
+        [DllImport("advapi32.dll", ExactSpelling = true)] static extern int OpenProcessToken(nint process, uint access, nint* token);
+        [DllImport("advapi32.dll", ExactSpelling = true)] static extern int GetTokenInformation(nint token, int cls, void* info, uint len, uint* retLen);
+        [DllImport("advapi32.dll", ExactSpelling = true)] static extern byte* GetSidSubAuthorityCount(nint sid);
+        [DllImport("advapi32.dll", ExactSpelling = true)] static extern uint* GetSidSubAuthority(nint sid, uint index);
+        [DllImport("kernel32.dll", ExactSpelling = true)] static extern uint SearchPathW(char* path, char* file, char* ext, uint len, char* buf, char** filePart);
+        [DllImport("advapi32.dll", ExactSpelling = true)] static extern int RegGetValueW(nint key, char* sub, char* value, uint flags, uint* type, void* data, uint* size);
     }
 }

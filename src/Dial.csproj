@@ -11,8 +11,12 @@
     <RootNamespace>Dial</RootNamespace>
     <AssemblyTitle>Dial</AssemblyTitle>
     <Product>Dial</Product>
-    <Version>0.3.4</Version>
+    <Version>0.4.0</Version>
+    <!-- uiAccess="true" by default (needs signing + Program Files, see install.ps1); -p:UiAccess=false = unsigned test copy -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationManifest Condition="'$(UiAccess)' == 'false'">app.noui.manifest</ApplicationManifest>
+    <!-- also changes the compile-inputs hash, so switching variants rebuilds (manifest timestamps alone don't) -->
+    <DefineConstants Condition="'$(UiAccess)' == 'false'">$(DefineConstants);NO_UIACCESS</DefineConstants>
     <ApplicationIcon>dial.ico</ApplicationIcon>
 
     <PublishAot>true</PublishAot>
