@@ -118,7 +118,11 @@ Step "Signature on $exe is Valid"
 $old = @(Get-Process Dial -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $legacyExe })
 if ($old) { Step "Stopping the old copy in $legacyDir"; $old | Stop-Process -Force; $old | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }
 if (Test-Path -LiteralPath $legacyExe) {
-    Remove-Item -LiteralPath $legacyExe -Force
+    # a killed process keeps its image locked for a moment after it is gone from the process list: retry
+    for ($i = 1; ; $i++) {
+        try { Remove-Item -LiteralPath $legacyExe -Force; break }
+        catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 250 }
+    }
     Step "Removed the old $legacyExe (settings stay in $env:APPDATA\Dial)"
     if (-not (Get-ChildItem -LiteralPath $legacyDir -Force)) { Remove-Item -LiteralPath $legacyDir -Force }
 }
