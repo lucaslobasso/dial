@@ -31,6 +31,9 @@ static unsafe class Input
     static bool lCtrl, rCtrl, lAlt, rAlt, lShift, rShift;      // physical modifier state, as the hook saw it
     static bool winBlocked, tabBlocked, escBlocked;             // a blocked down whose up must be blocked too
 
+    /// <summary>Hook -> host window: a swallowed pad key edge (wParam = vk, lParam = 1 down / 0 up).</summary>
+    public const uint WM_PADKEY = WM_APP + 8;
+
     public static string KeyName(uint vk) => $"F{vk - VK_F13 + 13}";
     public static bool IsPadVk(uint vk) => vk is >= VK_F13 and <= VK_F24;
 
@@ -53,6 +56,20 @@ static unsafe class Input
             if (!rawOn) Log.Write($"input: raw input failed ({GetLastError()})");
         }
         if (Log.Debug) Log.Write($"input: {(swallowPad ? (hook != 0 ? "hook" : "none") : rawOn ? "raw input" : "none")}{(Locked ? $", lock hook {(hook != 0 ? "on" : "FAILED")}" : "")}");
+    }
+
+    /// <summary>Watchdog (UI thread): Windows silently removes an LL hook that once timed out and doesn't say so. Put
+    /// a fresh hook in first, then drop the old one, so pad keys are never unswallowed in between; no log unless it
+    /// fails or DIAL_DEBUG.</summary>
+    public static void Rehook()
+    {
+        if (!(swallowPad || Locked)) return;      // raw input only: nothing to drop
+        if (hook == 0) { Start(hwnd); return; } // the last install failed: retry
+        nint fresh = SetWindowsHookExW(WH_KEYBOARD_LL, &HookProc, GetModuleHandleW(null), 0);
+        if (fresh == 0) { Log.Write($"input: re-hook failed ({GetLastError()})"); return; } // keep the old one
+        UnhookWindowsHookEx(hook);
+        hook = fresh;
+        if (Log.Debug) Log.Write("input: re-hooked");
     }
 
     public static void Stop()
@@ -124,8 +141,9 @@ static unsafe class Input
                 {
                     if (swallowPad && !Engine.Paused)
                     {
-                        // Never do slow work here: Windows drops hooks that take too long. Engine.OnKey only updates state.
-                        try { Engine.OnKey(KeyName(vk), (k->flags & LLKHF_UP) == 0); } catch (Exception e) { Log.Write("input: " + e.Message); }
+                        // No work here at all: a slow LL hook makes Windows pass the key through (a lost knob tick) and
+                        // eventually drop the hook. Post the edge; WndProc runs Engine.OnKey in order, after this returns.
+                        PostMessageW(hwnd, WM_PADKEY, (nint)vk, (k->flags & LLKHF_UP) == 0 ? 1 : 0);
                         return 1;
                     }
                 }

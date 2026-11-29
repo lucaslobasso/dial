@@ -8,6 +8,7 @@
 //    within DoubleMs;
 //  - chord "A+B": while A is down, pressing B fires A+B's Tap immediately and A's own tap/hold is cancelled.
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using static Dial.Native;
 
@@ -15,7 +16,7 @@ namespace Dial;
 
 public readonly record struct Feedback(string Text, int? Percent = null);
 
-static class Engine
+static unsafe class Engine
 {
     public const uint WM_FEEDBACK = WM_APP + 2;
     const nuint T_HOLD = 100, T_DOUBLE = 200; // + key index 0..11
@@ -28,7 +29,8 @@ static class Engine
     static readonly KeyState[] keys = Enumerable.Range(0, 12).Select(_ => new KeyState()).ToArray();
     static readonly List<int> held = new(); // indexes, oldest first
 
-    static readonly BlockingCollection<(Act act, string key, string gesture)> work = new();
+    // Plain queue + monitor instead of BlockingCollection: the worker needs to peek to coalesce volume ticks.
+    static readonly Queue<(Act act, string key, string gesture)> work = new();
     static readonly ConcurrentQueue<(Feedback fb, Act act, string key, string gesture)> done = new();
 
     static int Index(string key) => int.Parse(key.AsSpan(1)) - 13;
@@ -38,6 +40,44 @@ static class Engine
     {
         hwnd = window;
         new Thread(Worker) { IsBackground = true, Name = "dial-actions" }.Start();
+        // drop the foreground cache the moment another window comes to the front (the TTL is only a backstop)
+        fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0, &OnForeground, 0, 0, WINEVENT_OUTOFCONTEXT);
+    }
+
+    // ---- lookup caches (UI thread) ----
+    // A knob spin is dozens of edges a second; each Find used to open the foreground process and scan every profile.
+    // Everything is keyed by the Settings.Current instance, so a config reload (a new instance) clears it.
+
+    const uint EVENT_SYSTEM_FOREGROUND = 3, WINEVENT_OUTOFCONTEXT = 0;
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern nint SetWinEventHook(uint min, uint max, nint mod, delegate* unmanaged<nint, uint, nint, int, int, uint, uint, void> proc, uint pid, uint tid, uint flags);
+    static nint fgHook;
+    static string fgName = "";
+    static long fgAt = long.MinValue;
+    static Config? cachedFor;
+    static readonly Dictionary<string, bool> modifierCache = new(StringComparer.OrdinalIgnoreCase);
+    static readonly Dictionary<string, (Binding? b, string profile)> bindCache = new(StringComparer.OrdinalIgnoreCase);
+
+    [UnmanagedCallersOnly]
+    static void OnForeground(nint hook, uint ev, nint hwnd, int idObject, int idChild, uint thread, uint time) => fgAt = long.MinValue;
+
+    static string Foreground()
+    {
+        long now = Environment.TickCount64;
+        if (now - fgAt > 250)
+        {
+            var name = ForegroundProcess();
+            if (name != fgName) { fgName = name; bindCache.Clear(); }
+            fgAt = now;
+        }
+        return fgName;
+    }
+
+    static Config Current()
+    {
+        var c = Settings.Current;
+        if (!ReferenceEquals(c, cachedFor)) { cachedFor = c; modifierCache.Clear(); bindCache.Clear(); }
+        return c;
     }
 
     // ---- input side (UI thread) ----
@@ -122,50 +162,90 @@ static class Engine
 
     static bool IsModifier(string key)
     {
+        var cfg = Current();
+        if (modifierCache.TryGetValue(key, out bool yes)) return yes;
         var prefix = key + "+";
-        foreach (var p in Settings.Current.Profiles)
-            foreach (var k in p.Keys.Keys)
-                if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
+        foreach (var p in cfg.Profiles)
+            foreach (var (k, b) in p.Keys)
+                if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && Real(b?.Tap) is not null) yes = true; // only chords that do something
+        return modifierCache[key] = yes;
     }
 
     /// <summary>The binding for a key or chord: the first app profile matching the foreground process that has it,
-    /// else the default profile (the first one without apps).</summary>
+    /// else the default profile (the first one without apps). Cached per config + foreground process.</summary>
     static Binding? Find(string key)
     {
-        var cfg = Settings.Current;
-        string fg = ForegroundProcess();
+        var cfg = Current();
+        string fg = Foreground();
+        if (!bindCache.TryGetValue(key, out var hit)) bindCache[key] = hit = Lookup(cfg, fg, key);
+        LastProfile = hit.profile;
+        return hit.b;
+    }
+
+    static (Binding?, string) Lookup(Config cfg, string fg, string key)
+    {
         foreach (var p in cfg.Profiles)
         {
             if (p.Apps.Count == 0 || !p.Apps.Any(a => string.Equals(a.Trim().Replace(".exe", "", StringComparison.OrdinalIgnoreCase), fg, StringComparison.OrdinalIgnoreCase))) continue;
-            if (p.Keys.TryGetValue(key, out var b)) { LastProfile = p.Name; return b; }
+            if (p.Keys.TryGetValue(key, out var b) && b is not null) return (Effective(b), p.Name);
         }
         var def = cfg.Profiles.FirstOrDefault(p => p.Apps.Count == 0);
-        LastProfile = def?.Name ?? "Default";
-        return def is not null && def.Keys.TryGetValue(key, out var d) ? d : null;
+        return (def is not null && def.Keys.TryGetValue(key, out var d) && d is not null ? Effective(d) : null, def?.Name ?? "Default");
     }
+
+    /// <summary>A "none" action is no gesture at all. The settings page used to save `"hold": {"type": "none"}`, and
+    /// taking that as a real Hold/Double made the knob's tap wait for release + the double window, so two fast ticks
+    /// became one silent "double". The binding itself stays (a none Tap in an app profile still masks the default).</summary>
+    static Binding Effective(Binding b) => new() { Tap = Real(b.Tap), Hold = Real(b.Hold), Double = Real(b.Double) };
+
+    static Act? Real(Act? a) => a is null || string.Equals(a.Type?.Trim(), "none", StringComparison.OrdinalIgnoreCase) ? null : a;
 
     static void Fire(Act act, string key, string gesture)
     {
-        if (act.Type == "none") return;
+        if (Real(act) is null) return;
         if (Log.Debug) Log.Write($"fire {key} {gesture} {act.Type} {act.Target}");
-        work.Add((act, key, gesture));
+        Enqueue((act, key, gesture));
     }
 
     /// <summary>Runs an action from the settings page's Test button.</summary>
-    public static void Test(Act act) => work.Add((act, "test", "test"));
+    public static void Test(Act act) => Enqueue((act, "test", "test"));
+
+    static void Enqueue((Act, string, string) item)
+    {
+        lock (work) { work.Enqueue(item); Monitor.Pulse(work); }
+    }
 
     // ---- action side (worker thread) ----
 
     static void Worker()
     {
         CoInitializeEx(0, COINIT_MULTITHREADED);
-        foreach (var (act, key, gesture) in work.GetConsumingEnumerable())
+        while (true)
         {
+            Act act; string key, gesture;
+            int step = 0, merged = 1;
+            lock (work)
+            {
+                while (work.Count == 0) Monitor.Wait(work);
+                (act, key, gesture) = work.Dequeue();
+                // A fast knob spin queues ticks faster than Core Audio applies them: fold the following volume ticks
+                // on the same target into one change. Every tick still counts (the steps are summed).
+                if (act.Type == "volume")
+                {
+                    step = act.Step ?? 2;
+                    while (work.TryPeek(out var next) && next.act.Type == "volume" && Blank(next.act.Target) == Blank(act.Target))
+                    {
+                        (act, key, gesture) = work.Dequeue();
+                        step += act.Step ?? 2;
+                        merged++;
+                    }
+                }
+            }
             Feedback fb;
-            try { fb = Run(act); }
+            try { fb = act.Type == "volume" ? Audio.ChangeVolume(Blank(act.Target), step) : Run(act); }
             catch (Exception e) { Log.Write($"action {act.Type}: {e.Message}"); fb = new Feedback($"Failed: {act.Type}"); }
-            done.Enqueue((fb, act, key, gesture));
+            if (merged > 1 && Log.Debug) Log.Write($"volume: {merged} ticks merged, step {step}");
+            done.Enqueue((fb, act, key, gesture)); // feedback once, with the final value
             PostMessageW(hwnd, WM_FEEDBACK, 0, 0);
         }
     }

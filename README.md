@@ -28,17 +28,62 @@ Native AOT, raw Win32, about 3 MB, no runtime. It idles at 0% CPU and wakes only
 Needs the .NET 11 SDK and the Visual Studio "Desktop development with C++" workload (for Native AOT).
 
 ```powershell
-.\install.ps1                                         # build, install to %LOCALAPPDATA%\Dial, start with Windows
-& "$env:LOCALAPPDATA\Dial\Dial.exe" --pad apply       # one time: back up the keymap, then map the pad to F13-F20
+.\install.ps1     # build, sign, install to %ProgramFiles%\Dial (one UAC prompt), start with Windows
+# one time: back up the keymap, then map the pad to F13-F20
+(Start-Process "$env:ProgramFiles\Dial\Dial.exe" '--pad', 'apply' -Wait -PassThru).ExitCode
 ```
 
 `--pad apply` saves the current keymap and macros to `%APPDATA%\Dial\pad-backup-<time>.json` before it writes
 anything. To undo it, run `Dial.exe --pad restore <that file>`. `Dial.exe --pad dump` shows what the pad sends now.
-`uninstall.ps1` removes the app, and `-Purge` also removes the settings.
+`uninstall.ps1` removes the app, `-Purge` also removes the settings, and `-RemoveCert` also removes the signing
+certificate (see below). Installing over 0.3.4 or older removes the old `%LOCALAPPDATA%\Dial` copy; the settings
+stay where they were.
 
-> Windows Defender may flag a freshly built, unsigned `Dial.exe` as `Behavior:Win32/Persistence.A!ml` when it adds
-> itself to startup. It is a false positive for any unsigned app with a keyboard hook and a Run key. Allow it in
-> Windows Security > Protection history.
+> Windows Defender may flag a freshly built `Dial.exe` as `Behavior:Win32/Persistence.A!ml` when it adds itself to
+> startup. It is a false positive for an app with a keyboard hook and a Run key. Allow it in Windows Security >
+> Protection history.
+
+### Running Dial.exe from a script
+Dial asks for UIAccess (below), and Windows refuses to start such an exe with `CreateProcess` from a normal
+process (error 740, "requires elevation"). PowerShell's `& Dial.exe ...` and pipes (`Dial.exe ... | Out-Null`) use
+`CreateProcess`, so they fail. Use `Start-Process` (ShellExecute), the Start menu or the Run key instead:
+
+```powershell
+$p = Start-Process "$env:ProgramFiles\Dial\Dial.exe" '--lock', 'on' -Wait -PassThru -WindowStyle Hidden
+$p.ExitCode
+```
+
+Dial is a GUI app, and the command-line modes write their text to the console they are started from. Started
+through `Start-Process`, that text may not show up (`-RedirectStandardOutput` would need `CreateProcess` again), so
+scripts should rely on the exit code. To read the output of `--pad dump` and the like, use a test build without
+UIAccess (`dotnet publish src/Dial.csproj -c Release -p:UiAccess=false -o out`, then `.\out\Dial.exe --pad dump | Out-Host`).
+
+## Fullscreen games (UIAccess)
+The OSD is a topmost window, and fullscreen games cover normal topmost windows. So Dial's manifest asks for
+`uiAccess="true"`: Windows then puts its windows in a higher z-band (the one the on-screen keyboard and Magnifier
+use), above fullscreen games. Windows grants that only to an exe that is
+
+- **signed** with a certificate that chains to a root in the machine's trusted roots, and
+- **run from a secure folder** (Program Files or Windows).
+
+`install.ps1` does both. As you, it builds Dial, creates (once) a self-signed code-signing certificate
+`CN=Dial Local Code Signing` in your certificate store (`Cert:\CurrentUser\My`, private key non-exportable, valid
+10 years) and signs `Dial.exe` with it. Then one UAC prompt runs the admin part: it adds the public certificate (no
+private key) to `LocalMachine\Root` and `LocalMachine\TrustedPublisher` if it is not there yet, stops the installed
+Dial and copies the signed exe to `%ProgramFiles%\Dial`. Last, it checks that the installed signature is `Valid`,
+updates the Run key and the Start menu shortcut and starts Dial.
+
+**The trade-off:** your machine now trusts a root certificate whose private key sits in your Windows user profile.
+The key can't be exported, but anything that runs in your session could use it to sign code that this machine
+trusts. If you no longer want that, run `.\uninstall.ps1 -RemoveCert`: it removes the certificate from the
+machine stores and deletes the key (the next install makes a new one).
+
+**The limit:** games in legacy **exclusive fullscreen** (fullscreen optimizations turned off, or old Direct3D 9
+exclusive mode) own the display, and nothing can draw over them, UIAccess included. Borderless and
+"fullscreen optimized" games (the Windows 10/11 default) show the OSD.
+
+Every build has to be signed again: Windows won't start an unsigned or modified UIAccess exe ("A referral was
+returned from the server"). Re-run `install.ps1` after a change.
 
 ## Keys
 The knob sits on top and the four keys are in a row below it, numbered left to right.
@@ -69,8 +114,9 @@ Only physical keys are affected; the pad and Dial's own key combos keep working.
 restarting Dial always unlocks. Right-click the tray icon > **Unlock keys** is the escape hatch.
 
 `--lock` talks to the running copy over its local settings server (the port from the config) and prints `locked`
-or `unlocked`. Exit code 0 means the running Dial answered, 1 means no Dial answered or the argument was wrong. Dial
-is a GUI app, so in PowerShell wait for it with `Start-Process -Wait -PassThru` (or pipe: `Dial.exe --lock on | Out-Null`).
+or `unlocked`. Exit code 0 means the running Dial answered, 1 means no Dial answered or the argument was wrong.
+Run it with `Start-Process -Wait -PassThru` and read `.ExitCode` (see
+[Running Dial.exe from a script](#running-dialexe-from-a-script)); `&` and pipes fail with error 740.
 
 ## Config
 The config file is `%APPDATA%\Dial\config.json`. Saving it applies the change immediately, and the settings page writes the same file. `swallow: true` (the default)

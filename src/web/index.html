@@ -433,7 +433,9 @@ function clean(c) {
   for (const p of o.profiles) {
     for (const id of Object.keys(p.keys)) {
       const b = p.keys[id];
-      for (const g of ["tap","hold","double"]) { if (!b[g]) delete b[g]; else act(b[g]); }
+      // a "none" hold/double is no gesture: saving it would make Dial wait for it (tap on release, double window).
+      // A "none" tap stays: in an app profile it disables the key there.
+      for (const g of ["tap","hold","double"]) { if (!b[g] || (g !== "tap" && (b[g].type || "none") === "none")) delete b[g]; else act(b[g]); }
       if (!Object.keys(b).length) delete p.keys[id];
     }
   }

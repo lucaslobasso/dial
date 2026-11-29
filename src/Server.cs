@@ -68,16 +68,33 @@ static class Server
             pinger?.Dispose(); pinger = null;
             foreach (var s in sse) try { s.Dispose(); } catch { }
             sse.Clear();
+            clients = 0;
         }
+    }
+
+    // Publish runs on the UI thread (key edges, fires): socket writes to a slow or stuck page must never stall it, so
+    // events go through a bounded queue drained by one sender thread. Full = the page fell behind: drop the event.
+    static readonly System.Collections.Concurrent.BlockingCollection<byte[]> outbox = new(256);
+    static volatile int clients;
+    static int senderStarted;
+
+    static void Enqueue(byte[] data)
+    {
+        if (Interlocked.Exchange(ref senderStarted, 1) == 0)
+            new Thread(() => { foreach (var d in outbox.GetConsumingEnumerable()) try { Broadcast(d); } catch { } })
+                { IsBackground = true, Name = "dial-sse" }.Start();
+        outbox.TryAdd(data);
     }
 
     public static void Publish(string json)
     {
-        try { Broadcast(Encoding.UTF8.GetBytes("data: " + json.Replace("\r", "").Replace("\n", " ") + "\n\n")); } catch { }
+        if (clients == 0) return; // nobody listening: skip the encode too
+        Enqueue(Encoding.UTF8.GetBytes("data: " + json.Replace("\r", "").Replace("\n", " ") + "\n\n"));
     }
 
-    static void Ping() { try { Broadcast(": ping\n\n"u8.ToArray()); } catch { } }
+    static void Ping() { if (clients > 0) Enqueue(": ping\n\n"u8.ToArray()); }
 
+    /// <summary>Sender thread only.</summary>
     static void Broadcast(byte[] data)
     {
         lock (gate)
@@ -87,6 +104,7 @@ static class Server
                 try { sse[i].Write(data); sse[i].Flush(); }
                 catch { try { sse[i].Dispose(); } catch { } sse.RemoveAt(i); }
             }
+            clients = sse.Count;
         }
     }
 
@@ -177,7 +195,7 @@ static class Server
                         c.ReceiveTimeout = 0; c.SendTimeout = 5000;
                         var head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Content-Type-Options: nosniff\r\n\r\n: hello\n\n";
                         ns.Write(Encoding.ASCII.GetBytes(head)); ns.Flush();
-                        lock (gate) sse.Add(ns);
+                        lock (gate) { sse.Add(ns); clients = sse.Count; }
                         keep = true;
                         break;
                     }

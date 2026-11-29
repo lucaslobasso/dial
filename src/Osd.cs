@@ -45,7 +45,7 @@ static unsafe class Osd
     const uint WM_ERASEBKGND = 0x14, WM_MOUSEACTIVATE = 0x21, WM_NCHITTEST = 0x84, WM_TIMER = 0x113;
     const int MA_NOACTIVATE = 3, HTTRANSPARENT = -1;
     const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4;
-    const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 0x10;
+    const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
     static readonly nint HWND_TOPMOST = -1;
     const uint ULW_ALPHA = 2;
     const uint DT_LEFT = 0, DT_CENTER = 1, DT_RIGHT = 2, DT_VCENTER = 4, DT_SINGLELINE = 0x20, DT_NOPREFIX = 0x800, DT_END_ELLIPSIS = 0x8000;
@@ -82,6 +82,16 @@ static unsafe class Osd
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern int GdiFlush();
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern nint AddFontMemResourceEx(void* data, uint len, nint reserved, uint* count);
     [DllImport("gdi32.dll", ExactSpelling = true)] static extern int RemoveFontMemResourceEx(nint h);
+    [DllImport("user32.dll", ExactSpelling = true)] static extern nint GetForegroundWindow();
+    [DllImport("user32.dll", ExactSpelling = true)] static extern nint GetShellWindow();
+    [DllImport("user32.dll", ExactSpelling = true)] static extern int GetWindowRect(nint hwnd, RECT* r);
+    [DllImport("user32.dll", ExactSpelling = true)] static extern nint MonitorFromWindow(nint hwnd, uint flags);
+    [DllImport("user32.dll", ExactSpelling = true)] static extern int GetClassNameW(nint hwnd, char* buf, int max);
+    [DllImport("dwmapi.dll", ExactSpelling = true)] static extern int DwmGetWindowAttribute(nint hwnd, uint attr, void* val, uint size);
+    [DllImport("kernel32.dll", ExactSpelling = true)] static extern nint GetCurrentProcess();
+    [DllImport("advapi32.dll", ExactSpelling = true)] static extern int OpenProcessToken(nint proc, uint access, nint* token);
+    [DllImport("advapi32.dll", ExactSpelling = true)] static extern int GetTokenInformation(nint token, int cls, void* info, uint len, uint* ret);
+    [DllImport("kernel32.dll", ExactSpelling = true)] static extern int CloseHandle(nint h);
     [DllImport("shcore.dll", ExactSpelling = true)] static extern int GetDpiForMonitor(nint mon, int type, uint* dx, uint* dy);
     [DllImport("advapi32.dll", ExactSpelling = true)] static extern int RegGetValueW(nint key, char* sub, char* value, uint flags, uint* type, void* data, uint* size);
     // GDI+ flat API: anti-aliased rounded shapes.
@@ -126,6 +136,9 @@ static unsafe class Osd
     static bool _classRegistered, _gdipReady, _wndFailed;
     static int _state, _alpha, _fadeFrom, _fadeTo, _fadeMs, _w, _h;
     static long _fadeStart;
+    // Last rendered frame (render skipped when identical and the DIB still exists)
+    static string? _lastText; static int _lastPct, _lastWorkW, _lastOpacity;
+    static uint _lastDpi, _lastBg, _lastFill; static bool _lastLight;
     static readonly Dictionary<uint, nint> Fonts = new(), GlyphFonts = new();
 
     // ---- Public API --------------------------------------------------------------------------------------------
@@ -141,34 +154,93 @@ static unsafe class Osd
             int pct = percent is int p ? Math.Clamp(p, 0, 100) : -1;
             var theme = ThemeFor(!AppsUseLightTheme());
 
-            POINT cur; GetCursorPos(&cur);
-            var mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
+            bool fullscreen = false;
+            var mon = FullscreenMonitor(out fullscreen);
+            if (mon == 0)
+            {
+                POINT cur; GetCursorPos(&cur);
+                mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
+            }
             MONITORINFO mi = default; mi.cbSize = (uint)sizeof(MONITORINFO);
             GetMonitorInfoW(mon, &mi);
             uint dpi = 96, dy;
             if (GetDpiForMonitor(mon, 0, &dpi, &dy) != 0 || dpi == 0) dpi = 96;
 
-            int workW = mi.rcWork.Right - mi.rcWork.Left;
-            var m = Measure(dpi, text, pct >= 0, workW - Px(24, dpi), theme.Light);
-            ReleaseSource();
-            nint dc, bmp, old;
-            if (!Render(m, text, pct, theme, &dc, &bmp, &old, out _)) return;
-            _srcDc = dc; _srcBmp = bmp; _srcOld = old;
-            _w = m.W; _h = m.H;
-            int x = mi.rcWork.Left + (workW - m.W) / 2;
-            int y = mi.rcWork.Bottom - m.H - Px(56, dpi);
+            // Fullscreen: no taskbar, so use the whole monitor; otherwise the work area.
+            var area = fullscreen ? mi.rcMonitor : mi.rcWork;
+            int workW = area.Right - area.Left;
+            int opacity = Opacity();
+            bool same = _srcDc != 0 && _lastText == text && _lastPct == pct && _lastWorkW == workW && _lastDpi == dpi
+                && _lastLight == theme.Light && _lastBg == theme.Bg && _lastFill == theme.Fill && _lastOpacity == opacity;
+            if (!same)
+            {
+                var m = Measure(dpi, text, pct >= 0, workW - Px(24, dpi), theme.Light);
+                ReleaseSource();
+                nint dc, bmp, old;
+                if (!Render(m, text, pct, theme, &dc, &bmp, &old, out _)) return;
+                _srcDc = dc; _srcBmp = bmp; _srcOld = old;
+                _w = m.W; _h = m.H;
+                _lastText = text; _lastPct = pct; _lastWorkW = workW; _lastDpi = dpi;
+                _lastLight = theme.Light; _lastBg = theme.Bg; _lastFill = theme.Fill; _lastOpacity = opacity;
+            }
+            int x = area.Left + (workW - _w) / 2;
+            int y = area.Bottom - _h - Px(56, dpi);
+
+            if (Log.Debug)
+                Log.Write($"osd: monitor {mi.rcMonitor.Left},{mi.rcMonitor.Top},{mi.rcMonitor.Right},{mi.rcMonitor.Bottom} fullscreen={fullscreen} fg={Native.ForegroundProcess()}");
 
             // A fresh show fades in; an update while visible keeps the current alpha (no re-fade).
             if (_state == 0) { _alpha = 0; _state = 1; StartFade(255, FadeInMs); }
             else if (_state == 2) { _state = 1; StartFade(255, FadeInMs); }
 
             Present(x, y, true);
-            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             SetTimer(_hwnd, HideTimerId, HideMs, 0); // same id: restarts the countdown
         }
         catch (Exception e) { Log.Write("Osd.Show: " + e.Message); }
         finally { if (prevCtx != 0) SetThreadDpiAwarenessContext(prevCtx); }
+    }
+
+    /// <summary>Monitor of the foreground window when it covers that whole monitor (fullscreen game/video), else 0.</summary>
+    static nint FullscreenMonitor(out bool fullscreen)
+    {
+        fullscreen = false;
+        var fg = GetForegroundWindow();
+        if (fg == 0 || fg == _hwnd || fg == GetShellWindow()) return 0;
+        char* cls = stackalloc char[64];
+        int n = GetClassNameW(fg, cls, 64);
+        if (n > 0)
+        {
+            var c = new string(cls, 0, n);
+            if (c == "Progman" || c == "WorkerW") return 0;
+        }
+        var mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if (mon == 0) return 0;
+        MONITORINFO mi = default; mi.cbSize = (uint)sizeof(MONITORINFO);
+        if (GetMonitorInfoW(mon, &mi) == 0) return 0;
+        RECT r;
+        if (DwmGetWindowAttribute(fg, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, &r, (uint)sizeof(RECT)) != 0 && GetWindowRect(fg, &r) == 0) return 0;
+        var b = mi.rcMonitor;
+        if (r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom) { fullscreen = true; return mon; }
+        return 0;
+    }
+
+    /// <summary>Logs whether this process token has UIAccess ("uiaccess: yes|no").</summary>
+    public static void LogUiAccess()
+    {
+        try
+        {
+            nint tok;
+            if (OpenProcessToken(GetCurrentProcess(), 0x8 /* TOKEN_QUERY */, &tok) == 0) { Log.Write("uiaccess: unknown"); return; }
+            try
+            {
+                uint val = 0, ret;
+                if (GetTokenInformation(tok, 26 /* TokenUIAccess */, &val, 4, &ret) != 0) Log.Write("uiaccess: " + (val != 0 ? "yes" : "no"));
+                else Log.Write("uiaccess: unknown");
+            }
+            finally { CloseHandle(tok); }
+        }
+        catch (Exception e) { Log.Write("Osd.LogUiAccess: " + e.Message); }
     }
 
     public static void Hide()
