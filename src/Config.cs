@@ -105,8 +105,6 @@ static class Settings
             ["F16"] = "Key 1", ["F15"] = "Key 2", ["F14"] = "Key 3", ["F13"] = "Key 4", ["F17"] = "Knob press",
             ["F18"] = "Knob right", ["F19"] = "Knob left", ["F20"] = "Extra",
         };
-        List<string> outputs = ["WH-1000XM3", "Jaybird Vista", "Odyssey G40B", "Front Speaker", "Ultrawide", "Speakers (M-Audio M-Track)", "FIIO BTR11", "In-Ears"];
-        List<string> mics = ["Headset (WH-1000XM3)", "Headset (Jaybird Vista)", "Microphone (Logitech", "Webcam (Logitech", "Microphone (M-Audio M-Track)", "NVIDIA Broadcast"];
         var keys = new Dictionary<string, Binding>
         {
             ["F13"] = new() { Tap = Act.Of("display", "internal") },
@@ -117,8 +115,8 @@ static class Settings
             ["F19"] = new() { Tap = Act.Of("volume", step: -2) },
             ["F20"] = new() { Tap = Act.Of("display", "external") },
             ["F17+F13"] = new() { Tap = Act.Of("display", "external") },
-            ["F17+F14"] = new() { Tap = Act.Of("audioCycle", flow: "capture", list: mics) },
-            ["F17+F15"] = new() { Tap = Act.Of("audioCycle", flow: "render", list: outputs) },
+            ["F17+F14"] = new() { Tap = Act.Of("audioCycle", flow: "capture") },
+            ["F17+F15"] = new() { Tap = Act.Of("audioCycle", flow: "render") },
             ["F17+F16"] = new() { Tap = Act.Of("mute") },
             ["F17+F18"] = new() { Tap = Act.Of("media", "next") },
             ["F17+F19"] = new() { Tap = Act.Of("media", "prev") },
